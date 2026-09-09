@@ -1,0 +1,15 @@
+[Unit]
+Description=ODIN LINEFORGE consume guarded manual run trigger
+Wants=odin-nfl-cycle.service
+StartLimitIntervalSec=3600
+StartLimitBurst=12
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/rm -f /run/user/%U/odin-nfl-control/run
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX
+UMask=0077

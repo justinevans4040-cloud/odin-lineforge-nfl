@@ -1,0 +1,185 @@
+{
+  "source": "NFL.com official 2026 Preseason Week 1 schedule; timestamps normalized to UTC",
+  "games": [
+    {
+      "game_id": "2026_PRE1_DET_CIN",
+      "season": 2026,
+      "game_type": "PRE",
+      "week": 1,
+      "commence_time": "2026-08-13T23:00:00Z",
+      "away_team": "DET",
+      "home_team": "CIN",
+      "home_rest": 7,
+      "away_rest": 7
+    },
+    {
+      "game_id": "2026_PRE1_GB_PIT",
+      "season": 2026,
+      "game_type": "PRE",
+      "week": 1,
+      "commence_time": "2026-08-13T23:00:00Z",
+      "away_team": "GB",
+      "home_team": "PIT",
+      "home_rest": 7,
+      "away_rest": 7
+    },
+    {
+      "game_id": "2026_PRE1_IND_NE",
+      "season": 2026,
+      "game_type": "PRE",
+      "week": 1,
+      "commence_time": "2026-08-13T23:30:00Z",
+      "away_team": "IND",
+      "home_team": "NE",
+      "home_rest": 7,
+      "away_rest": 7
+    },
+    {
+      "game_id": "2026_PRE1_LAC_HOU",
+      "season": 2026,
+      "game_type": "PRE",
+      "week": 1,
+      "commence_time": "2026-08-14T00:00:00Z",
+      "away_team": "LAC",
+      "home_team": "HOU",
+      "home_rest": 7,
+      "away_rest": 7,
+      "roof": "retractable"
+    },
+    {
+      "game_id": "2026_PRE1_ARI_LV",
+      "season": 2026,
+      "game_type": "PRE",
+      "week": 1,
+      "commence_time": "2026-08-14T00:00:00Z",
+      "away_team": "ARI",
+      "home_team": "LV",
+      "home_rest": 7,
+      "away_rest": 7,
+      "roof": "dome"
+    },
+    {
+      "game_id": "2026_PRE1_TEN_SF",
+      "season": 2026,
+      "game_type": "PRE",
+      "week": 1,
+      "commence_time": "2026-08-14T01:00:00Z",
+      "away_team": "TEN",
+      "home_team": "SF",
+      "home_rest": 7,
+      "away_rest": 7
+    },
+    {
+      "game_id": "2026_PRE1_DEN_ATL",
+      "season": 2026,
+      "game_type": "PRE",
+      "week": 1,
+      "commence_time": "2026-08-14T23:00:00Z",
+      "away_team": "DEN",
+      "home_team": "ATL",
+      "home_rest": 7,
+      "away_rest": 7,
+      "roof": "retractable"
+    },
+    {
+      "game_id": "2026_PRE1_TB_NYJ",
+      "season": 2026,
+      "game_type": "PRE",
+      "week": 1,
+      "commence_time": "2026-08-14T23:00:00Z",
+      "away_team": "TB",
+      "home_team": "NYJ",
+      "home_rest": 7,
+      "away_rest": 7
+    },
+    {
+      "game_id": "2026_PRE1_MIA_WSH",
+      "season": 2026,
+      "game_type": "PRE",
+      "week": 1,
+      "commence_time": "2026-08-14T23:00:00Z",
+      "away_team": "MIA",
+      "home_team": "WSH",
+      "home_rest": 7,
+      "away_rest": 7
+    },
+    {
+      "game_id": "2026_PRE1_CAR_BUF",
+      "season": 2026,
+      "game_type": "PRE",
+      "week": 1,
+      "commence_time": "2026-08-15T17:00:00Z",
+      "away_team": "CAR",
+      "home_team": "BUF",
+      "home_rest": 7,
+      "away_rest": 7
+    },
+    {
+      "game_id": "2026_PRE1_CLE_CHI",
+      "season": 2026,
+      "game_type": "PRE",
+      "week": 1,
+      "commence_time": "2026-08-15T17:00:00Z",
+      "away_team": "CLE",
+      "home_team": "CHI",
+      "home_rest": 7,
+      "away_rest": 7
+    },
+    {
+      "game_id": "2026_PRE1_MIN_NYG",
+      "season": 2026,
+      "game_type": "PRE",
+      "week": 1,
+      "commence_time": "2026-08-15T17:00:00Z",
+      "away_team": "MIN",
+      "home_team": "NYG",
+      "home_rest": 7,
+      "away_rest": 7
+    },
+    {
+      "game_id": "2026_PRE1_LAR_KC",
+      "season": 2026,
+      "game_type": "PRE",
+      "week": 1,
+      "commence_time": "2026-08-15T20:00:00Z",
+      "away_team": "LAR",
+      "home_team": "KC",
+      "home_rest": 7,
+      "away_rest": 7
+    },
+    {
+      "game_id": "2026_PRE1_JAX_NO",
+      "season": 2026,
+      "game_type": "PRE",
+      "week": 1,
+      "commence_time": "2026-08-15T20:00:00Z",
+      "away_team": "JAX",
+      "home_team": "NO",
+      "home_rest": 7,
+      "away_rest": 7,
+      "roof": "dome"
+    },
+    {
+      "game_id": "2026_PRE1_PHI_BAL",
+      "season": 2026,
+      "game_type": "PRE",
+      "week": 1,
+      "commence_time": "2026-08-15T23:00:00Z",
+      "away_team": "PHI",
+      "home_team": "BAL",
+      "home_rest": 7,
+      "away_rest": 7
+    },
+    {
+      "game_id": "2026_PRE1_DAL_SEA",
+      "season": 2026,
+      "game_type": "PRE",
+      "week": 1,
+      "commence_time": "2026-08-16T00:00:00Z",
+      "away_team": "DAL",
+      "home_team": "SEA",
+      "home_rest": 7,
+      "away_rest": 7
+    }
+  ]
+}

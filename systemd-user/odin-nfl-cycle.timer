@@ -1,0 +1,12 @@
+[Unit]
+Description=Run ODIN LINEFORGE NFL three times daily
+
+[Timer]
+OnCalendar=*-*-* 07:00:00
+OnCalendar=*-*-* 13:00:00
+OnCalendar=*-*-* 19:00:00
+Persistent=true
+Unit=odin-nfl-cycle.service
+
+[Install]
+WantedBy=timers.target

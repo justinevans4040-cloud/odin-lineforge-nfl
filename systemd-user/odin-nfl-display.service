@@ -1,0 +1,21 @@
+[Unit]
+Description=ODIN LINEFORGE NFL Vizio display
+After=graphical-session.target odin-nfl-control.service
+Wants=odin-nfl-control.service
+
+[Service]
+Type=simple
+Environment=XDG_RUNTIME_DIR=/run/user/%U
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%U/bus
+Environment=WAYLAND_DISPLAY=wayland-0
+EnvironmentFile=%h/.config/odin-lineforge-nfl/display.env
+ExecStart=/snap/bin/chromium --user-data-dir=%h/snap/chromium/common/odin-vizio-browser --ozone-platform=wayland --kiosk --app=${ODIN_DISPLAY_URL}
+Restart=on-failure
+RestartSec=3
+UMask=0077
+MemoryMax=2G
+TasksMax=256
+LimitNOFILE=4096
+
+[Install]
+WantedBy=default.target

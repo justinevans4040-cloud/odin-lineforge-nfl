@@ -1,0 +1,594 @@
+#!/usr/bin/env python3
+"""Read-only ODIN NFL control surface plus one allow-listed cycle trigger.
+
+This module never imports the math engine and never computes, ranks, or edits picks.
+It reads the engine's published report and may ask systemd to start the canonical cycle.
+"""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+import re
+import sqlite3
+import sys
+import threading
+import time
+from collections import OrderedDict, deque
+from datetime import datetime, timezone
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+try:
+    import fcntl
+except ImportError:  # Windows test host
+    fcntl = None
+
+
+ODIN_ROOT = Path(os.environ.get("ODIN_ROOT", "/home/the_founder/.local/share/odin-lineforge-nfl/data"))
+REPORTS = ODIN_ROOT / "data" / "reports"
+STATIC = Path(__file__).resolve().parent / "static"
+UNIT = "odin-nfl-cycle.service"
+HOST = os.environ.get("ODIN_CONTROL_HOST", "100.77.131.28")
+PORT = int(os.environ.get("ODIN_CONTROL_PORT", "8900"))
+LOCAL_APP_SRC = Path(__file__).resolve().parent / "engine-patch" / "src"
+APP_SRC = Path(os.environ.get(
+    "ODIN_APP_SRC",
+    str(LOCAL_APP_SRC if LOCAL_APP_SRC.is_dir() else Path.home() / ".local/share/odin-lineforge-nfl/app/src"),
+))
+if str(APP_SRC) not in sys.path:
+    sys.path.insert(0, str(APP_SRC))
+
+from odin_nfl.custom_parlay import quote_published_parlay
+
+REFERENCE_ONLY_BOOK_TITLES = frozenset({"open", "consensus"})
+BOOK_STATE_SUFFIX = re.compile(r"\s+(?:NJ|NV|PA|CO|VA|MI|WV|IN|IA|IL|TN|AZ|OH|KY|LA|MA|MD|NC|KS|DC)$", re.IGNORECASE)
+BOOK_PUBLIC_ALIASES = {
+    "dk": "DraftKings",
+    "draft kings": "DraftKings",
+    "draft kings via espn": "DraftKings",
+}
+CONTROL_ALLOWED_CLIENTS = frozenset(
+    value.strip()
+    for value in os.environ.get("ODIN_CONTROL_ALLOWED_CLIENTS", "127.0.0.1").split(",")
+    if value.strip()
+)
+CONTROL_ALLOWED_HOSTS = frozenset(
+    value.strip().lower()
+    for value in os.environ.get("ODIN_CONTROL_ALLOWED_HOSTS", f"{HOST}:{PORT}").split(",")
+    if value.strip()
+)
+MAX_REQUEST_TARGET = 4096
+MAX_CONTROL_CONCURRENCY = 16
+MAX_STATIC_RESPONSE_BYTES = 2 * 1024 * 1024
+CONTROL_RATE_LIMIT_REQUESTS = 240
+CONTROL_PARLAY_RATE_LIMIT_REQUESTS = 40
+CONTROL_RUN_RATE_LIMIT_REQUESTS = 6
+RATE_LIMIT_WINDOW_SECONDS = 60.0
+MAX_PARLAY_CACHE_ENTRIES = 256
+_PARLAY_CACHE: OrderedDict[tuple,dict] = OrderedDict()
+_PARLAY_CACHE_LOCK = threading.Lock()
+_RUNTIME_UID = getattr(os,"getuid",lambda:1000)()
+CONTROL_TRIGGER_DIR = Path(os.environ.get("ODIN_CONTROL_TRIGGER_DIR",f"/run/user/{_RUNTIME_UID}/odin-nfl-control"))
+CONTROL_TRIGGER = CONTROL_TRIGGER_DIR/"run"
+CYCLE_LOCK = Path(os.environ.get("ODIN_CYCLE_LOCK",f"/run/user/{_RUNTIME_UID}/odin-nfl-cycle.lock"))
+
+
+def split_book_titles(titles: list[str]) -> tuple[list[str], list[str]]:
+    executable: list[str] = []
+    reference: list[str] = []
+    for title in titles:
+        public_title=BOOK_STATE_SUFFIX.sub("",str(title).strip())
+        public_title=BOOK_PUBLIC_ALIASES.get(public_title.lower(),public_title)
+        target = reference if public_title.lower() in REFERENCE_ONLY_BOOK_TITLES else executable
+        if public_title and public_title not in target:
+            target.append(public_title)
+    return executable, reference
+
+
+def public_sportsbook(item: dict) -> str:
+    labels=[item.get("label")]
+    labels.extend(
+        leg.get("label")
+        for leg in (item.get("legs") or [])
+        if isinstance(leg,dict)
+    )
+    for label in labels:
+        text=str(label or "")
+        if " @ " in text:
+            return BOOK_STATE_SUFFIX.sub("",text.rsplit(" @ ",1)[1].strip())
+    raw=re.sub(r"^(?:an|tog|espn)_","",str(item.get("sportsbook") or ""),flags=re.IGNORECASE)
+    raw=raw.replace("_"," ").strip()
+    return BOOK_PUBLIC_ALIASES.get(BOOK_STATE_SUFFIX.sub("",raw).lower(),BOOK_STATE_SUFFIX.sub("",raw).title())
+
+
+def post_authorized(client_ip: str, origin: str | None, host: str) -> bool:
+    """Require an allow-listed Tailnet peer and a real same-origin browser request."""
+    return (
+        str(client_ip) in CONTROL_ALLOWED_CLIENTS
+        and str(host).lower() in CONTROL_ALLOWED_HOSTS
+        and bool(origin)
+        and origin == f"http://{host}"
+    )
+
+
+def _unit_state() -> dict:
+    busy=CONTROL_TRIGGER.is_file()
+    if fcntl is not None and CYCLE_LOCK.is_file():
+        try:
+            with CYCLE_LOCK.open("rb") as handle:
+                try:
+                    fcntl.flock(handle.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    fcntl.flock(handle.fileno(),fcntl.LOCK_UN)
+                except BlockingIOError:
+                    busy=True
+        except OSError:
+            pass
+    state="active" if busy else "inactive"
+    return {
+        "active": busy,
+        "busy": busy,
+        "state": state,
+        "substate": "running" if busy else "dead",
+        "result": "unknown",
+        "exit_status": "unknown",
+        "changed_at": "",
+    }
+
+
+def _trigger_cycle() -> bool:
+    CONTROL_TRIGGER_DIR.mkdir(mode=0o700,parents=True,exist_ok=True)
+    try:
+        fd=os.open(CONTROL_TRIGGER,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd,"w",encoding="ascii") as handle:
+        handle.write(f"{int(time.time())}\n")
+    return True
+
+
+def _latest_report() -> tuple[Path | None, dict]:
+    pointer = REPORTS / "current-published.json"
+    if pointer.is_file():
+        try:
+            publication = json.loads(pointer.read_text(encoding="utf-8"))
+            target = Path(str(publication.get("report_json") or ""))
+            # Published pointers use the host's absolute path. Inside the
+            # filesystem sandbox, resolve only the trusted report basename.
+            target = REPORTS / target.name
+            target = target.resolve()
+            target.relative_to(REPORTS.resolve())
+            data = json.loads(target.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return target, {}
+            if str(data.get("season_type") or "").upper() != str(publication.get("season_type") or "").upper():
+                return target, {}
+            if int(data.get("week") or -1) != int(publication.get("week") or -2):
+                return target, {}
+            return target, data
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            return None, {}
+    paths = sorted(REPORTS.glob("*-REG-week-*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    if not paths:
+        return None, {}
+    path = paths[0]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return path, {}
+    return path, data if isinstance(data, dict) else {}
+
+
+def _source_summary() -> dict:
+    path = ODIN_ROOT / "odds-snapshot.manifest.json"
+    if not path.exists():
+        return {"present": False, "sources": [], "source_count": 0}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"present": True, "valid": False, "sources": [], "source_count": 0}
+    sources = data.get("sources") or data.get("books") or data.get("providers") or []
+    if isinstance(sources, dict):
+        sources = list(sources)
+    if not isinstance(sources, list):
+        sources = []
+    names = []
+    for item in sources:
+        if isinstance(item, str):
+            name = item
+        elif isinstance(item, dict):
+            name = item.get("name") or item.get("source") or item.get("book") or item.get("provider")
+        else:
+            name = None
+        if name and str(name) not in names:
+            names.append(str(name))
+    books = data.get("all_book_titles") or []
+    if not isinstance(books, list):
+        books = []
+    books = [str(book) for book in books if book]
+    executable_books, reference_books = split_book_titles(books)
+    return {
+        "present": True,
+        "valid": True,
+        "generated_at": data.get("fetched_at") or data.get("generated_at") or data.get("generated_at_utc") or data.get("timestamp"),
+        "sources": names,
+        "source_count": len(names),
+        "books": executable_books,
+        "book_count": len(executable_books),
+        "reference_books": reference_books,
+        "reference_book_count": len(reference_books),
+        "all_book_count": len(books),
+        "books_min": data.get("books_min"),
+        "books_max": data.get("books_max"),
+        "books_avg": data.get("books_avg"),
+    }
+
+
+def _published_singles(report: dict) -> list[dict]:
+    model_picks = [
+        item for item in (report.get("model_picks") or [])
+        if isinstance(item, dict) and item.get("game_id")
+    ]
+    by_game = {str(item["game_id"]): item for item in model_picks}
+    singles = []
+    for item in model_picks:
+        game_id = str(item["game_id"])
+        selection = str(item.get("selection") or "")
+        expected_margin = float(item.get("expected_margin") or 0.0)
+        singles.append({
+            "pick_id": item.get("pick_id") or f"model:{game_id}:winner",
+            "label": f"{selection} to win",
+            "game_id": game_id,
+            "away": item.get("away"),
+            "home": item.get("home"),
+            "market_type": "h2h",
+            "pick_type": "Moneyline",
+            "selection": selection,
+            "line": None,
+            "odin_probability": item.get("win_probability"),
+            "push_probability": item.get("push_probability"),
+            "odin_odds": item.get("odin_odds"),
+            "expected_home_score": item.get("expected_home_score"),
+            "expected_away_score": item.get("expected_away_score"),
+            "odin_home_spread": -expected_margin,
+            "odin_total": item.get("fair_total"),
+        })
+    for item in (report.get("straight_picks") or []):
+        if not isinstance(item, dict) or item.get("market_type") not in {"spreads", "totals"}:
+            continue
+        try:
+            probability = float(item["fair_probability"])
+            push_probability = float(item.get("push_probability") or 0.0)
+            line = float(item["line"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if probability <= max(0.0, 1.0 - probability - push_probability):
+            continue
+        game_id = str(item.get("game_id") or "")
+        model = by_game.get(game_id)
+        if not model:
+            continue
+        selection = str(item.get("selection") or "")
+        market_type = str(item["market_type"])
+        if market_type == "spreads":
+            label = f"{selection} {line:+g}"
+            pick_type = "Spread"
+        else:
+            label = f"{selection.title()} {line:g}"
+            pick_type = "Over/Under"
+        singles.append({
+            "pick_id": item.get("decision_id"),
+            "label": label,
+            "game_id": game_id,
+            "away": model.get("away"),
+            "home": model.get("home"),
+            "market_type": market_type,
+            "pick_type": pick_type,
+            "selection": selection,
+            "line": line,
+            "odin_probability": probability,
+            "push_probability": push_probability,
+            "odin_odds": item.get("odin_fair_american"),
+            "expected_home_score": model.get("expected_home_score"),
+            "expected_away_score": model.get("expected_away_score"),
+            "odin_home_spread": -float(model.get("expected_margin") or 0.0),
+            "odin_total": model.get("fair_total"),
+        })
+    order = {"Moneyline": 0, "Spread": 1, "Over/Under": 2}
+    return sorted(singles, key=lambda item: (
+        str(item.get("game_id") or ""),
+        order.get(str(item.get("pick_type")), 9),
+    ))
+
+
+def snapshot() -> dict:
+    path, report = _latest_report()
+    stat = path.stat() if path else None
+    games = report.get("games") or []
+    singles = _published_singles(report)
+    raw_parlays = report.get("parlays") or {}
+    if isinstance(raw_parlays, dict):
+        parlays = [value for value in raw_parlays.values() if isinstance(value, dict)]
+    elif isinstance(raw_parlays, list):
+        parlays = [value for value in raw_parlays if isinstance(value, dict)]
+    else:
+        parlays = []
+    parlays=[
+        {
+            "legs":[
+                {
+                    "pick_id":leg.get("pick_id"),
+                    "label":leg.get("label"),
+                    "odin_probability":leg.get("odin_probability"),
+                    "odin_odds":leg.get("odin_odds"),
+                }
+                for leg in (item.get("legs") or [])
+                if isinstance(leg,dict)
+            ],
+            "odin_probability":item.get("odin_probability"),
+            "push_probability":item.get("push_probability"),
+            "odin_odds":item.get("odin_odds"),
+        }
+        for item in parlays
+    ]
+    return {
+        "ok": bool(report),
+        "server_time_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "service": _unit_state(),
+        "report": {
+            "file": path.name if path else None,
+            "file_modified_utc": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat().replace("+00:00", "Z") if stat else None,
+            "generated_at_utc": report.get("generated_at_utc"),
+            "generated_at_local": report.get("generated_at_local"),
+            "model_version": report.get("model_version"),
+            "simulations_per_game": report.get("simulations_per_game"),
+            "season_type": report.get("season_type"),
+            "week": report.get("week"),
+            "game_count": len(games),
+            "avoid_count": len(report.get("avoid_game_ids") or []),
+            "singles": singles,
+            "parlays": parlays,
+        },
+    }
+
+
+def custom_parlay_snapshot(decision_ids: list[str]) -> dict:
+    path, report = _latest_report()
+    current_ids = {
+        str(item["pick_id"])
+        for item in _published_singles(report)
+        if item.get("pick_id")
+    }
+    if not 2 <= len(decision_ids) <= 6:
+        raise ValueError("Choose 2 through 6 picks.")
+    if any(decision_id not in current_ids for decision_id in decision_ids):
+        raise ValueError("One or more picks are no longer available. Choose your picks again.")
+    report_version = path.stat().st_mtime_ns if path and path.is_file() else 0
+    cache_key = (str(path or ""),report_version,*sorted(decision_ids))
+    with _PARLAY_CACHE_LOCK:
+        cached=_PARLAY_CACHE.get(cache_key)
+        if cached is not None:
+            _PARLAY_CACHE.move_to_end(cache_key)
+            return dict(cached)
+    try:
+        quote = quote_published_parlay(ODIN_ROOT / "data" / "odin_nfl.sqlite3", decision_ids)
+    except (ValueError,OSError,sqlite3.Error) as exc:
+        print(f"ODIN_PARLAY_FAILURE {type(exc).__name__}: {exc}",file=sys.stderr,flush=True)
+        raise ValueError("ODIN could not calculate this parlay. Choose a different combination.") from None
+    result = {
+        "valid":True,
+        "leg_count":quote["leg_count"],
+        "odin_probability":quote["joint_probability"],
+        "push_probability":quote["push_probability"],
+        "odin_odds":quote["fair_american"],
+    }
+    with _PARLAY_CACHE_LOCK:
+        _PARLAY_CACHE[cache_key]=dict(result)
+        _PARLAY_CACHE.move_to_end(cache_key)
+        while len(_PARLAY_CACHE)>MAX_PARLAY_CACHE_ENTRIES:
+            _PARLAY_CACHE.popitem(last=False)
+    return result
+
+
+class BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = MAX_CONTROL_CONCURRENCY
+
+    def __init__(self,server_address,handler_class):
+        self._request_slots=threading.BoundedSemaphore(MAX_CONTROL_CONCURRENCY)
+        super().__init__(server_address,handler_class)
+
+    def get_request(self):
+        request,address=super().get_request()
+        request.settimeout(10)
+        return request,address
+
+    def process_request(self,request,client_address) -> None:
+        if not self._request_slots.acquire(blocking=False):
+            self.close_request(request)
+            return
+        try:
+            super().process_request(request,client_address)
+        except Exception:
+            self._request_slots.release()
+            raise
+
+    def process_request_thread(self,request,client_address) -> None:
+        try:
+            super().process_request_thread(request,client_address)
+        finally:
+            self._request_slots.release()
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ODIN"
+    sys_version = ""
+    _rate_lock=threading.Lock()
+    _request_times: deque[float]=deque()
+    _parlay_request_times: deque[float]=deque()
+    _run_request_times: deque[float]=deque()
+
+    def version_string(self) -> str:
+        return "ODIN"
+
+    def _within_rate_limit(self,times: deque[float],limit: int) -> bool:
+        now=time.monotonic()
+        cutoff=now-RATE_LIMIT_WINDOW_SECONDS
+        with self._rate_lock:
+            while times and times[0]<cutoff:
+                times.popleft()
+            if len(times)>=limit:
+                return False
+            times.append(now)
+            return True
+
+    def _headers(self,content_type: str,length: int) -> None:
+        self.send_header("Content-Type",content_type)
+        self.send_header("Content-Length",str(length))
+        self.send_header("Cache-Control","no-store")
+        self.send_header("X-Content-Type-Options","nosniff")
+        self.send_header("X-Frame-Options","DENY")
+        self.send_header("Referrer-Policy","no-referrer")
+        self.send_header("Permissions-Policy","camera=(), microphone=(), geolocation=()")
+        self.send_header("Cross-Origin-Opener-Policy","same-origin")
+        self.send_header("Cross-Origin-Embedder-Policy","require-corp")
+        self.send_header("Cross-Origin-Resource-Policy","same-origin")
+        self.send_header("Origin-Agent-Cluster","?1")
+        self.send_header("X-DNS-Prefetch-Control","off")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self'; "
+            "connect-src 'self'; img-src 'self' data:; object-src 'none'; "
+            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        )
+
+    def _json(self,payload: dict,status: int=200) -> None:
+        raw=json.dumps(payload,separators=(",",":"),ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self._headers("application/json; charset=utf-8",len(raw))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self) -> None:  # noqa: N802
+        if not self._within_rate_limit(self._request_times,CONTROL_RATE_LIMIT_REQUESTS):
+            self._json({"ok":False,"error":"too many requests"},HTTPStatus.TOO_MANY_REQUESTS)
+            return
+        if len(self.path)>MAX_REQUEST_TARGET:
+            self._json({"ok":False,"error":"request too long"},HTTPStatus.REQUEST_URI_TOO_LONG)
+            return
+        parsed=urlparse(self.path)
+        path=parsed.path
+        if path in {"/api/status","/api/health"}:
+            if parsed.query:
+                self._json({"ok":False,"error":"not found"},HTTPStatus.NOT_FOUND)
+                return
+            payload=snapshot() if path=="/api/status" else {"ok":True,"service":_unit_state()}
+            self._json(payload)
+            return
+        if path=="/api/odin-parlay":
+            if not self._within_rate_limit(self._parlay_request_times,CONTROL_PARLAY_RATE_LIMIT_REQUESTS):
+                self._json({"ok":False,"error":"too many requests"},HTTPStatus.TOO_MANY_REQUESTS)
+                return
+            try:
+                fields=parse_qs(parsed.query,keep_blank_values=True,strict_parsing=True,max_num_fields=7)
+            except ValueError:
+                fields={}
+            ids=fields.get("id",[])
+            if (
+                set(fields)!={"id"} or not 2<=len(ids)<=6 or len(set(ids))!=len(ids)
+                or any(not value or len(value)>128 for value in ids)
+            ):
+                self._json({"ok":False,"error":"Choose 2 through 6 picks."},HTTPStatus.BAD_REQUEST)
+                return
+            try:
+                self._json({"ok":True,**custom_parlay_snapshot(ids)})
+            except ValueError as exc:
+                self._json({"ok":False,"error":str(exc)},HTTPStatus.BAD_REQUEST)
+            return
+        if parsed.query:
+            self._json({"ok":False,"error":"not found"},HTTPStatus.NOT_FOUND)
+            return
+        rel="index.html" if path in ("","/") else path.lstrip("/")
+        target=(STATIC/rel).resolve()
+        try:
+            target.relative_to(STATIC.resolve())
+        except ValueError:
+            self._json({"ok":False,"error":"not found"},HTTPStatus.NOT_FOUND)
+            return
+        if not target.is_file() or target.stat().st_size>MAX_STATIC_RESPONSE_BYTES:
+            self._json({"ok":False,"error":"not found"},HTTPStatus.NOT_FOUND)
+            return
+        raw=target.read_bytes()
+        self.send_response(HTTPStatus.OK)
+        self._headers(mimetypes.guess_type(target.name)[0] or "application/octet-stream",len(raw))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_POST(self) -> None:  # noqa: N802
+        parsed=urlparse(self.path)
+        if parsed.path!="/api/run" or parsed.query:
+            self._json({"ok":False,"error":"not found"},HTTPStatus.NOT_FOUND)
+            return
+        if "application/json" not in self.headers.get("Content-Type","").lower():
+            self._json({"ok":False,"error":"application/json required"},HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
+            return
+        try:
+            length=int(self.headers.get("Content-Length",""))
+        except ValueError:
+            length=-1
+        if not 0<=length<=1024:
+            self._json({"ok":False,"error":"invalid request"},HTTPStatus.BAD_REQUEST)
+            return
+        body=self.rfile.read(length)
+        try:
+            payload=json.loads(body or b"{}")
+        except (TypeError,ValueError,json.JSONDecodeError):
+            payload=None
+        if not isinstance(payload,dict):
+            self._json({"ok":False,"error":"invalid request"},HTTPStatus.BAD_REQUEST)
+            return
+        if not post_authorized(
+            self.client_address[0],
+            self.headers.get("Origin"),
+            self.headers.get("Host",""),
+        ):
+            self._json({"ok":False,"error":"not authorized"},HTTPStatus.FORBIDDEN)
+            return
+        if not self._within_rate_limit(self._run_request_times,CONTROL_RUN_RATE_LIMIT_REQUESTS):
+            self._json({"ok":False,"error":"too many requests"},HTTPStatus.TOO_MANY_REQUESTS)
+            return
+        state=_unit_state()
+        if state["active"]:
+            self._json({"ok":True,"started":False,"message":"ODIN is already running","service":state})
+            return
+        try:
+            started=_trigger_cycle()
+        except OSError:
+            self._json({"ok":False,"error":"ODIN could not start"},HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+        if not started:
+            self._json({"ok":True,"started":False,"message":"ODIN is already starting","service":_unit_state()})
+            return
+        self._json({"ok":True,"started":True,"message":"ODIN started","service":_unit_state()},HTTPStatus.ACCEPTED)
+
+    def _deny_method(self) -> None:
+        self._json({"ok":False,"error":"method not allowed"},HTTPStatus.METHOD_NOT_ALLOWED)
+
+    do_PUT=_deny_method
+    do_PATCH=_deny_method
+    do_DELETE=_deny_method
+    do_OPTIONS=_deny_method
+    do_TRACE=_deny_method
+    do_CONNECT=_deny_method
+
+    def log_message(self,fmt: str,*args: object) -> None:
+        print(f"{self.address_string()} - {fmt % args}",flush=True)
+
+
+if __name__ == "__main__":
+    os.chdir(STATIC)
+    print(f"ODIN NFL Control listening on http://{HOST}:{PORT}", flush=True)
+    BoundedThreadingHTTPServer((HOST,PORT),Handler).serve_forever()

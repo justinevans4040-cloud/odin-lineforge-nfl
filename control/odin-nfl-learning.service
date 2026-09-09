@@ -1,0 +1,22 @@
+[Unit]
+Description=ODIN NFL settlement and adaptive factor learning
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/odin-lineforge-nfl/odin.env
+ExecStart=%h/.local/share/odin-lineforge-nfl/app/scripts/odin-learning.sh
+WorkingDirectory=%h/.local/share/odin-lineforge-nfl/app
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/share/odin-lineforge-nfl/data
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+MemoryMax=2G
+TasksMax=16
+LimitNOFILE=256
+CPUQuota=200%
+TimeoutStartSec=30min

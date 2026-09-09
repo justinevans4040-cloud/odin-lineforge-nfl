@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>ODIN LINEFORGE NFL</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="ambient-runes" aria-hidden="true">
+    <svg class="ambient-rune rune-1" viewBox="0 0 64 96" focusable="false"><path class="rune-shape" pathLength="100" d="M32 5V91M12 24L52 48L12 72M21 48H52"/><path class="rune-spark" pathLength="100" d="M32 5V91M12 24L52 48L12 72M21 48H52"/></svg>
+    <svg class="ambient-rune rune-2" viewBox="0 0 64 96" focusable="false"><path class="rune-shape" pathLength="100" d="M12 88L32 8L52 88M18 62H46M25 35L46 62"/><path class="rune-spark" pathLength="100" d="M12 88L32 8L52 88M18 62H46M25 35L46 62"/></svg>
+    <svg class="ambient-rune rune-3" viewBox="0 0 64 96" focusable="false"><path class="rune-shape" pathLength="100" d="M10 14H54L32 48L54 82H10M18 30L46 66"/><path class="rune-spark" pathLength="100" d="M10 14H54L32 48L54 82H10M18 30L46 66"/></svg>
+    <svg class="ambient-rune rune-4" viewBox="0 0 64 96" focusable="false"><path class="rune-shape" pathLength="100" d="M13 10L51 86M51 10L13 86M9 48H55M32 23V73"/><path class="rune-spark" pathLength="100" d="M13 10L51 86M51 10L13 86M9 48H55M32 23V73"/></svg>
+    <svg class="ambient-rune rune-5" viewBox="0 0 64 96" focusable="false"><path class="rune-shape" pathLength="100" d="M32 6L54 34L42 88M32 6L10 34L22 88M10 34H54M22 88L42 88"/><path class="rune-spark" pathLength="100" d="M32 6L54 34L42 88M32 6L10 34L22 88M10 34H54M22 88L42 88"/></svg>
+    <svg class="ambient-rune rune-6" viewBox="0 0 64 96" focusable="false"><path class="rune-shape" pathLength="100" d="M12 8V88M12 28L50 8M12 48L50 28M12 68L50 48M12 88L50 68"/><path class="rune-spark" pathLength="100" d="M12 8V88M12 28L50 8M12 48L50 28M12 68L50 48M12 88L50 68"/></svg>
+    <svg class="ambient-rune rune-7" viewBox="0 0 64 96" focusable="false"><path class="rune-shape" pathLength="100" d="M32 6V90M11 26L32 46L53 26M11 70L32 50L53 70M18 48H46"/><path class="rune-spark" pathLength="100" d="M32 6V90M11 26L32 46L53 26M11 70L32 50L53 70M18 48H46"/></svg>
+    <svg class="ambient-rune rune-8" viewBox="0 0 64 96" focusable="false"><path class="rune-shape" pathLength="100" d="M14 8L50 88M50 8L14 88M14 8H50M14 88H50M22 48H42"/><path class="rune-spark" pathLength="100" d="M14 8L50 88M50 8L14 88M14 8H50M14 88H50M22 48H42"/></svg>
+    <svg class="ambient-rune rune-9" viewBox="0 0 64 96" focusable="false"><path class="rune-shape" pathLength="100" d="M32 7L53 28L32 49L11 28L32 7ZM32 49V89M17 73L32 89L47 73"/><path class="rune-spark" pathLength="100" d="M32 7L53 28L32 49L11 28L32 7ZM32 49V89M17 73L32 89L47 73"/></svg>
+    <svg class="ambient-rune rune-10" viewBox="0 0 64 96" focusable="false"><path class="rune-shape" pathLength="100" d="M11 14L53 14L22 48L53 82H11L42 48L11 14Z"/><path class="rune-spark" pathLength="100" d="M11 14L53 14L22 48L53 82H11L42 48L11 14Z"/></svg>
+  </div>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand"><span class="mark">LF</span><div><strong>ODIN</strong><small>LINEFORGE · NFL</small></div></div>
+      <div class="telemetry">
+        <span><small>ENGINE</small><b id="engineState">CHECKING</b></span>
+        <span><small>MODEL</small><b id="model">—</b></span>
+        <span><small>SLATE</small><b id="slate">—</b></span>
+        <span><small>SIMS / GAME</small><b id="sims">—</b></span>
+      </div>
+      <button id="run" class="run">RUN NFL ENGINE</button>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div>
+          <p class="kicker">ODIN LINEFORGE NFL</p>
+          <h1>ODIN Picks</h1>
+          <p class="sponsor-line">
+            A <a href="https://forgefront-systems.vercel.app/" target="_blank" rel="noopener noreferrer">ForgeFront System</a> by Wake Industries
+            <span>·</span>
+            <a href="https://forgefront-systems.vercel.app/products.html" target="_blank" rel="noopener noreferrer">Explore ForgeFront products</a>
+          </p>
+        </div>
+      </section>
+
+      <section class="status-grid">
+        <article><small>REPORT GENERATED</small><b id="generated">—</b></article>
+        <article><small>GAMES MODELED</small><b id="games">—</b></article>
+        <article><small>SINGLE PICKS</small><b id="publishedSingles">—</b></article>
+        <article><small>PARLAYS</small><b id="publishedParlays">—</b></article>
+      </section>
+
+      <section class="season-outlook" aria-labelledby="seasonOutlookTitle">
+        <header>
+          <div><p class="kicker">500,000 FULL-SEASON SIMULATIONS</p><h2 id="seasonOutlookTitle">Championship Picks</h2></div>
+          <div class="champion-pick"><small>SUPER BOWL CHAMPION</small><strong>Seattle Seahawks</strong><span>19.12%</span></div>
+        </header>
+        <div class="conference-picks">
+          <article>
+            <h3>AFC Champion</h3>
+            <ol>
+              <li><b>Buffalo Bills</b><span>20.33%</span></li>
+              <li><b>Jacksonville Jaguars</b><span>17.25%</span></li>
+              <li><b>Baltimore Ravens</b><span>15.93%</span></li>
+            </ol>
+          </article>
+          <div class="super-bowl-matchup"><small>PROJECTED SUPER BOWL</small><strong>Buffalo Bills <span>vs.</span> Seattle Seahawks</strong></div>
+          <article>
+            <h3>NFC Champion</h3>
+            <ol>
+              <li><b>Seattle Seahawks</b><span>31.27%</span></li>
+              <li><b>Los Angeles Rams</b><span>13.62%</span></li>
+              <li><b>Detroit Lions</b><span>11.32%</span></li>
+            </ol>
+          </article>
+        </div>
+      </section>
+
+      <nav class="tabs">
+        <button class="active" data-tab="singles">SINGLE PICKS <em id="singleCount">0</em></button>
+        <button data-tab="parlays">PARLAYS <em id="parlayCount">0</em></button>
+        <button data-tab="guide">HOW IT WORKS</button>
+      </nav>
+
+      <section id="singles" class="view active">
+        <header><h2>ODIN’s Eye</h2></header>
+        <section id="customParlay" class="custom-parlay" aria-live="polite"></section>
+        <section class="saved-parlays" aria-labelledby="savedParlaysTitle">
+          <header>
+            <div><h3 id="savedParlaysTitle">Saved Parlays</h3><p>Saved on this device until Tuesday.</p></div>
+            <strong><span id="savedParlayCount">0</span> SAVED</strong>
+          </header>
+          <div id="savedParlayCards" class="saved-parlay-cards"></div>
+        </section>
+        <div id="singleCards" class="cards"></div>
+      </section>
+
+      <section id="parlays" class="view">
+        <header><h2>Parlay Forge</h2></header>
+        <div id="parlayCards" class="cards"></div>
+      </section>
+
+      <section id="guide" class="view guide">
+        <header><h2>How to Use ODIN</h2></header>
+
+        <section class="guide-block">
+          <h3>Build a parlay</h3>
+          <ol>
+            <li>Open <strong>Single Picks</strong>.</li>
+            <li>Press <strong>Add to Your Parlay</strong> on any two to six picks.</li>
+            <li>Use the <strong>Your Parlay</strong> bar at the bottom of the screen to return to your selected picks at any time.</li>
+            <li>ODIN shows the combined probability and ODIN odds for your parlay.</li>
+            <li>Press <strong>Save Parlay</strong> to keep and compare up to 20 parlays until Tuesday.</li>
+            <li>Open <strong>Payoff Calculator</strong>, enter your bet amount, and see the total payout and profit.</li>
+          </ol>
+        </section>
+
+        <section class="guide-block">
+          <h3>Read each pick</h3>
+          <dl class="guide-definitions">
+            <div><dt>Moneyline</dt><dd>The team ODIN expects to win the game.</dd></div>
+            <div><dt>Spread</dt><dd>The team and point line ODIN expects to cover.</dd></div>
+            <div><dt>Over/Under</dt><dd>Whether ODIN expects the combined score to finish over or under the listed total.</dd></div>
+            <div><dt>ODIN probability</dt><dd>How often ODIN expects that pick to win.</dd></div>
+            <div><dt>ODIN odds</dt><dd>ODIN’s probability shown in American odds format.</dd></div>
+            <div><dt>Payoff calculator</dt><dd>Enter a bet amount under any single pick or parlay to see the total payout and profit.</dd></div>
+            <div><dt>Projected score</dt><dd>ODIN’s expected final score for both teams.</dd></div>
+            <div><dt>ODIN projection</dt><dd>ODIN’s expected home-team spread and combined score for the game.</dd></div>
+          </dl>
+        </section>
+
+        <section class="guide-block">
+          <h3>How ODIN calculates a game</h3>
+          <ol>
+            <li><strong>Team performance:</strong> offense, defense, quarterback play, special teams, efficiency, scoring, turnovers, and recent form.</li>
+            <li><strong>Game conditions:</strong> injuries, player availability, rest, travel, home field, weather, roof, playing surface, and matchup strengths.</li>
+            <li><strong>Score projection:</strong> ODIN .3 turns those factors into an expected score, spread, and total.</li>
+            <li><strong>Learning:</strong> after games finish, ODIN compares its predictions with the results and adjusts how much each factor matters while keeping ODIN .3 as the foundation.</li>
+            <li><strong>Simulation:</strong> ODIN runs 250,000 possible versions of each game. The number of winning outcomes becomes ODIN probability and ODIN odds.</li>
+          </ol>
+        </section>
+
+        <section class="guide-block">
+          <h3>How ODIN calculates a parlay</h3>
+          <p>ODIN combines the winning chances of your selected picks. When picks come from the same game, ODIN measures how often those exact results happen together across the simulations instead of treating them as separate games.</p>
+        </section>
+      </section>
+
+    </main>
+    <aside id="parlayDock" class="parlay-dock" hidden>
+      <div><small>YOUR PARLAY</small><strong><span id="parlayDockCount">0</span> PICKS SELECTED</strong></div>
+      <button id="viewParlay">VIEW YOUR PARLAY</button>
+    </aside>
+    <footer><span id="footerStatus">Connecting to Ichabod…</span><button id="refresh">REFRESH OUTPUT</button></footer>
+  </div>
+  <script src="parlay-calculator.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

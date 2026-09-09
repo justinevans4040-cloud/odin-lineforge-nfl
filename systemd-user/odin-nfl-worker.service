@@ -1,0 +1,20 @@
+[Unit]
+Description=ODIN LINEFORGE distributed simulation worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/odin-lineforge-nfl/odin.env
+ExecStart=/usr/bin/python3 /home/the_founder/.local/share/odin-lineforge-nfl/app/scripts/odin-worker-sandbox.py
+WorkingDirectory=/home/the_founder/.local/share/odin-lineforge-nfl/app
+Restart=on-failure
+RestartSec=5
+UMask=0077
+MemoryMax=1G
+TasksMax=8
+LimitNOFILE=64
+CPUQuota=200%
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Run ODIN NFL settlement and adaptive learning daily
+
+[Timer]
+OnCalendar=*-*-* 05:00:00
+Persistent=true
+Unit=odin-nfl-learning.service
+
+[Install]
+WantedBy=timers.target

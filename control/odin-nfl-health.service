@@ -1,0 +1,24 @@
+[Unit]
+Description=ODIN LINEFORGE six-hour data and runtime health diagnostic
+After=network-online.target odin-nfl-worker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/odin-lineforge-nfl/odin.env
+ExecStart=%h/.local/bin/odin-health-6h.sh
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/share/odin-lineforge-nfl/data
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+MemoryMax=512M
+TasksMax=16
+LimitNOFILE=256
+CPUQuota=100%
+TimeoutStartSec=10min
+
+[Install]
+WantedBy=default.target

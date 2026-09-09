@@ -1,0 +1,50 @@
+from __future__ import annotations
+
+
+class NflverseLoader:
+    """Lazy adapter around nflreadpy so ODIN can run without the optional data extra."""
+    @staticmethod
+    def _module():
+        try:
+            import nflreadpy as nfl
+        except ImportError as exc:
+            raise RuntimeError('Install ODIN with the data extra: pip install -e .[data]') from exc
+        return nfl
+
+    def schedules(self, seasons=True):
+        return self._module().load_schedules(seasons=seasons)
+
+    def play_by_play(self, seasons=None):
+        return self._module().load_pbp(seasons=seasons)
+
+    def rosters(self, seasons=None):
+        return self._module().load_rosters(seasons=seasons)
+
+    def weekly_rosters(self, seasons=None):
+        return self._module().load_rosters_weekly(seasons=seasons)
+
+    def snap_counts(self, seasons=None):
+        return self._module().load_snap_counts(seasons=seasons)
+
+    def player_stats(self, seasons=None, summary_level='week'):
+        return self._module().load_player_stats(seasons=seasons, summary_level=summary_level)
+
+    def players(self):
+        return self._module().load_players()
+
+    def nextgen(self, seasons=None, stat_type='passing'):
+        return self._module().load_nextgen_stats(seasons=seasons, stat_type=stat_type)
+
+    def ftn_charting(self, seasons=None):
+        return self._module().load_ftn_charting(seasons=seasons)
+    def team_stats(self, seasons=None, summary_level='week'):
+        return self._module().load_team_stats(seasons=seasons, summary_level=summary_level)
+
+    def injuries(self, seasons=None):
+        return self._module().load_injuries(seasons=seasons)
+
+    def depth_charts(self, seasons=None):
+        return self._module().load_depth_charts(seasons=seasons)
+
+    def participation(self, seasons=None):
+        return self._module().load_participation(seasons=seasons)

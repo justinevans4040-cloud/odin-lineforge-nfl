@@ -1,0 +1,16 @@
+[Unit]
+Description=ODIN LINEFORGE NFL live forecast cycle
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/odin-lineforge-nfl/odin.env
+ExecStart=/home/the_founder/.local/share/odin-lineforge-nfl/app/scripts/odin-cycle.sh
+WorkingDirectory=/home/the_founder/.local/share/odin-lineforge-nfl/app
+UMask=0077
+MemoryMax=8G
+TasksMax=256
+LimitNOFILE=1024
+CPUQuota=400%
+TimeoutStartSec=45min

@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""GDELT headlines + Ollama GPU -> smart availability context for ODIN sims."""
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+from odin_nfl.live_providers import TEAM_ABBR_TO_NAME, _news_score
+from odin_nfl.sources.news import GdeltNewsClient, _availability_tags
+from odin_nfl.sources.ollama_client import DEFAULT_MODEL, ollama_generate_json
+
+SKIP_OLLAMA = os.environ.get('ODIN_SMART_INPUTS_SKIP_OLLAMA', '') in ('1', 'true', 'yes')
+GDELT_TIMEOUT = float(os.environ.get('ODIN_GDELT_TIMEOUT', '8'))
+OLLAMA_CHUNK_SIZE = max(1, int(os.environ.get('ODIN_SMART_OLLAMA_CHUNK', '2')))
+OLLAMA_TIMEOUT = float(os.environ.get('ODIN_SMART_OLLAMA_TIMEOUT', '60'))
+SEASON_TYPE = os.environ.get('ODIN_SEASON_TYPE', 'REG').upper()
+
+
+def _load_events(path: Path) -> list[dict]:
+    payload = json.loads(path.read_text(encoding='utf-8'))
+    if isinstance(payload, dict) and 'events' in payload:
+        payload = payload['events']
+    if not isinstance(payload, list):
+        raise ValueError('odds JSON must be a list of events')
+    return payload
+
+
+def _headlines(payload: dict) -> list[str]:
+    titles: list[str] = []
+    seen: set[str] = set()
+    for article in payload.get('articles', []) or []:
+        title = str(article.get('title') or '').strip()
+        if not title or title in seen:
+            continue
+        seen.add(title)
+        titles.append(title)
+    return titles[:10]
+
+
+def _find_ollama_row(away: str, home: str, ollama_games: dict[str, dict]) -> dict:
+    direct = ollama_games.get(_norm_matchup(f'{away}@{home}'))
+    if direct is not None:
+        return direct
+    flipped = ollama_games.get(_norm_matchup(f'{home}@{away}'))
+    if flipped is None:
+        return {}
+    return {
+        'home_availability': flipped.get('away_availability'),
+        'away_availability': flipped.get('home_availability'),
+        'home_note': flipped.get('away_note', ''),
+        'away_note': flipped.get('home_note', ''),
+    }
+
+
+def _chunks(rows: list[dict], size: int) -> list[list[dict]]:
+    return [rows[i : i + size] for i in range(0, len(rows), size)]
+
+
+def _norm_matchup(value: str) -> str:
+    return str(value or '').replace(' ', '').upper()
+
+
+def _clamp(score: float) -> float:
+    return max(-0.6, min(0.2, float(score)))
+
+
+def _blend(keyword: float, ollama: float) -> float:
+    return _clamp(0.35 * keyword + 0.65 * ollama)
+
+
+def _fetch_gdelt(client: GdeltNewsClient, abbr: str) -> dict:
+    team = TEAM_ABBR_TO_NAME.get(abbr, abbr)
+    obs = client.search_team(team, timespan='3d', max_records=25)
+    return obs.payload if isinstance(obs.payload, dict) else {}
+
+
+def _fetch_espn_news() -> dict[str, dict]:
+    req = Request(
+        'https://site.api.espn.com/apis/site/v2/sports/football/nfl/news?limit=100',
+        headers={'User-Agent': 'ODIN-LINEFORGE-NFL/0.3', 'Accept': 'application/json'},
+    )
+    with urlopen(req, timeout=15) as response:
+        payload = json.load(response)
+    by_team = {abbr: {'articles': []} for abbr in TEAM_ABBR_TO_NAME}
+    for article in payload.get('articles', []) or []:
+        headline = str(article.get('headline') or '')
+        description = str(article.get('description') or '')
+        category_text = ' '.join(str(x.get('description') or x.get('name') or '') for x in article.get('categories', []) or [])
+        searchable = f'{headline} {description} {category_text}'.lower()
+        links = article.get('links') or {}
+        web = links.get('web') if isinstance(links, dict) else {}
+        url = str((web or {}).get('href') or '')
+        for abbr, full_name in TEAM_ABBR_TO_NAME.items():
+            full=full_name.lower()
+            # Category attribution is strongest. Fall back only to the full
+            # club name in article copy; nickname/city roundups contaminate
+            # unrelated teams and must not become availability evidence.
+            if full not in category_text.lower() and full not in f'{headline} {description}'.lower():
+                continue
+            by_team[abbr]['articles'].append({
+                'url': url, 'title': headline, 'description': description,
+                'seen_at': article.get('published') or article.get('lastModified') or '',
+                'domain': 'espn.com', 'language': 'English', 'source_country': 'US',
+                'tags': list(_availability_tags(f'{headline} {description}')),
+            })
+    return by_team
+
+
+def _build_prompt(rows: list[dict]) -> str:
+    return (
+        'You are an NFL availability analyst. Read GDELT headlines for each matchup. '
+        f'Season type: {SEASON_TYPE}. Evaluate confirmed injuries, availability, role, and lineup changes. '
+        'For each game return home_availability and away_availability as floats from -0.6 (major injury/out) '
+        'to +0.2 (clean/returns). Use keyword baselines as anchors but adjust from headlines. '
+        'Reply ONLY valid JSON: {"games":[{"matchup":"AWY@HOM","home_availability":float,'
+        '"away_availability":float,"home_note":"short","away_note":"short"}]}\n\n'
+        f'SLATE:\n{json.dumps(rows, separators=(",", ":"))}'
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    if SEASON_TYPE != 'REG':
+        print(f'SMART_CONTEXT_FAIL REGULAR_SEASON_ONLY (requested={SEASON_TYPE})', file=sys.stderr)
+        return 64
+    parser = argparse.ArgumentParser(description='Enrich NFL slate context with GDELT + Ollama GPU')
+    parser.add_argument('odds_path', type=Path, help='espn-current.json path')
+    parser.add_argument('--out', type=Path, default=None)
+    parser.add_argument('--model', default=DEFAULT_MODEL)
+    args = parser.parse_args(argv)
+
+    out_path = args.out or args.odds_path.parent / 'smart-context.json'
+    checked_at = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
+
+    try:
+        events = _load_events(args.odds_path)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        report = {'ok': False, 'checked_at': checked_at, 'error': str(exc), 'games': {}}
+        out_path.write_text(json.dumps(report, indent=2), encoding='utf-8')
+        print(f'SMART_CONTEXT_FAIL unreadable {args.odds_path}: {exc}', file=sys.stderr)
+        return 1
+
+    client = GdeltNewsClient(timeout=GDELT_TIMEOUT)
+    gdelt: dict[str, dict] = {}
+    source_errors: list[str] = []
+    try:
+        espn = _fetch_espn_news()
+        espn_ok = True
+    except Exception as exc:
+        espn = {abbr: {'articles': []} for abbr in TEAM_ABBR_TO_NAME}
+        espn_ok = False
+        source_errors.append(f'espn:{type(exc).__name__}:{exc}')
+    gdelt_ok = 0
+    slate_rows: list[dict] = []
+    games_out: dict[str, dict] = {}
+
+    teams=sorted({str(event.get(side) or '').upper() for event in events for side in ('away_team','home_team')} - {''})
+    # GDELT is an optional corroborating source and frequently times out.
+    # Bound total latency by probing independent teams concurrently.
+    with ThreadPoolExecutor(max_workers=min(8,max(1,len(teams)))) as pool:
+        futures={pool.submit(_fetch_gdelt,client,abbr):abbr for abbr in teams}
+        for future in as_completed(futures):
+            abbr=futures[future]
+            try:
+                gdelt[abbr]=future.result(); gdelt_ok+=1
+            except Exception as exc:
+                gdelt[abbr]={'articles': []}
+                source_errors.append(f'gdelt:{abbr}:{type(exc).__name__}:{exc}')
+
+    for event in events:
+        away = str(event.get('away_team') or '').upper()
+        home = str(event.get('home_team') or '').upper()
+        if not away or not home:
+            continue
+        matchup = f'{away}@{home}'
+        home_payload={'articles': [*(gdelt.get(home, {}).get('articles') or []), *(espn.get(home, {}).get('articles') or [])]}
+        away_payload={'articles': [*(gdelt.get(away, {}).get('articles') or []), *(espn.get(away, {}).get('articles') or [])]}
+        keyword_home = _news_score(home_payload)
+        keyword_away = _news_score(away_payload)
+        slate_rows.append(
+            {
+                'matchup': matchup,
+                'keyword_home': keyword_home,
+                'keyword_away': keyword_away,
+                'home_headlines': _headlines(home_payload),
+                'away_headlines': _headlines(away_payload),
+            }
+        )
+
+    ollama_error = None
+    ollama_games: dict[str, dict] = {}
+    if not SKIP_OLLAMA and slate_rows:
+        errors: list[str] = []
+        for chunk in _chunks(slate_rows, OLLAMA_CHUNK_SIZE):
+            parsed, err = None, None
+            for attempt in (1, 2):
+                parsed, err = ollama_generate_json(
+                    _build_prompt(chunk),
+                    model=args.model,
+                    num_predict=700,
+                    timeout=OLLAMA_TIMEOUT,
+                )
+                if not err and parsed and (parsed.get('games') or []):
+                    break
+                if parsed is not None and not (parsed.get('games') or []):
+                    err = 'ollama_empty_games'
+            if err:
+                errors.append(err)
+            if not parsed:
+                continue
+            for row in parsed.get('games') or []:
+                matchup = _norm_matchup(str(row.get('matchup') or ''))
+                if matchup:
+                    ollama_games[matchup] = row
+        if errors and not ollama_games:
+            ollama_error = errors[0]
+        elif errors:
+            ollama_error = '; '.join(errors[:2])
+
+    for row in slate_rows:
+        matchup = row['matchup']
+        away, home = matchup.split('@', 1)
+        keyword_home = float(row['keyword_home'])
+        keyword_away = float(row['keyword_away'])
+        ollama_row = _find_ollama_row(away, home, ollama_games)
+        if ollama_row:
+            # LLM is an auditor/extractor only. It cannot numerically alter a
+            # forecast; deterministic tagged evidence is the sole input.
+            home_score = _clamp(keyword_home)
+            away_score = _clamp(keyword_away)
+            source = 'espn+gdelt-keywords' if espn_ok else 'gdelt-keywords'
+        else:
+            home_score = _clamp(keyword_home)
+            away_score = _clamp(keyword_away)
+            source = 'espn+gdelt-keywords' if espn_ok else 'gdelt-keywords'
+        games_out[matchup] = {
+            'matchup': matchup,
+            'home_team': home,
+            'away_team': away,
+            'home_availability': home_score,
+            'away_availability': away_score,
+            'keyword_home': keyword_home,
+            'keyword_away': keyword_away,
+            'source': source,
+            'evidence_count': len(row.get('home_headlines') or []) + len(row.get('away_headlines') or []),
+            'home_evidence_headlines': list(row.get('home_headlines') or []),
+            'away_evidence_headlines': list(row.get('away_headlines') or []),
+        }
+
+    evidence_games=sum(1 for row in games_out.values() if int(row.get('evidence_count') or 0)>0)
+    # A successful query with no relevant team story is valid evidence of
+    # absence; do not force unrelated headlines onto every team.
+    context_ready=bool(games_out) and len(games_out)==len(slate_rows) and espn_ok
+    report = {
+        'ok': context_ready,
+        'context_ready': context_ready,
+        'checked_at': checked_at,
+        'season_type': SEASON_TYPE,
+        'events': len(slate_rows),
+        'ollama_model': None if SKIP_OLLAMA else args.model,
+        'ollama_error': ollama_error,
+        'ollama_games_parsed': len(ollama_games),
+        'ollama_authority': 'audit_only_no_numeric_weight',
+        'news_sources': {'espn_ok':espn_ok,'gdelt_teams_ok':gdelt_ok,'errors':source_errors[:20]},
+        'team_attribution':'exact_full_name_or_espn_category',
+        'evidence_games': evidence_games,
+        'games': games_out,
+    }
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(report, indent=2), encoding='utf-8')
+    ollama_count = sum(1 for g in games_out.values() if g.get('source') == 'ollama+gdelt')
+    print(
+        f'SMART_CONTEXT events={len(slate_rows)} ollama_games={ollama_count} '
+        f'out={out_path} err={ollama_error or "none"}'
+    )
+    return 0 if context_ready else 3
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

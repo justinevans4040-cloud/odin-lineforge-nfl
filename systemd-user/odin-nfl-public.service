@@ -1,0 +1,19 @@
+[Unit]
+Description=ODIN LINEFORGE NFL public read-only view
+After=odin-nfl-control.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/bwrap --unshare-all --share-net --die-with-parent --new-session --cap-drop ALL --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind /lib64 /lib64 --proc /proc --dev /dev --tmpfs /tmp --dir /home --dir /home/the_founder --ro-bind /home/the_founder/.local/share/odin-lineforge-nfl/public-runtime /app --chdir /app --clearenv --setenv HOME /nonexistent --setenv PATH /usr/bin:/bin --setenv ODIN_PUBLIC_PORT 8901 --setenv ODIN_PUBLIC_UPSTREAM http://100.77.131.28:8900 /usr/bin/python3 /app/odin_public.py
+WorkingDirectory=/home/the_founder/.local/share/odin-lineforge-nfl/public-runtime
+Restart=on-failure
+RestartSec=3
+UMask=0077
+MemoryMax=192M
+TasksMax=40
+LimitNOFILE=128
+CPUQuota=50%
+
+[Install]
+WantedBy=default.target

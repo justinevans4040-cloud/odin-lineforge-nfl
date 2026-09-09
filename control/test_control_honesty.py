@@ -1,0 +1,453 @@
+from odin_control import (
+    _published_singles,
+    custom_parlay_snapshot,
+    post_authorized,
+    public_sportsbook,
+    split_book_titles,
+)
+from odin_public import (
+    ALLOWED_GET_PATHS,
+    Handler,
+    MAX_CONCURRENT_REQUESTS,
+    MAX_REQUEST_TARGET,
+    PARLAY_RATE_LIMIT_REQUESTS,
+    PUBLIC_PARLAY_ERRORS,
+    RATE_LIMIT_REQUESTS,
+    READ_ONLY_STYLE,
+    public_status_payload,
+)
+import json
+import inspect
+from pathlib import Path
+import subprocess
+from odin_nfl import custom_parlay as custom_parlay_module
+
+
+def test_control_separates_reference_rows_from_executable_books():
+    executable, reference = split_book_titles(
+        ["Pinnacle", "Open", "Consensus", "FanDuel", "BetMGM NJ", "BetMGM", "DK NJ", "Draft Kings via ESPN"]
+    )
+    assert executable == ["Pinnacle", "FanDuel", "BetMGM", "DraftKings"]
+    assert reference == ["Open", "Consensus"]
+
+
+def test_run_trigger_requires_allowlisted_tailnet_peer_and_same_origin(monkeypatch):
+    monkeypatch.setattr(
+        "odin_control.CONTROL_ALLOWED_CLIENTS",
+        frozenset({
+            "100.77.131.28", "100.81.17.74", "100.83.225.17",
+            "100.102.146.81", "100.111.24.85", "100.125.245.10",
+        }),
+    )
+    monkeypatch.setattr(
+        "odin_control.CONTROL_ALLOWED_HOSTS",
+        frozenset({
+            "100.77.131.28:8900","ichabodcrane:8900",
+            "ichabodcrane.tail988b17.ts.net:8900",
+        }),
+    )
+    for client in ("100.81.17.74","100.83.225.17","100.102.146.81","100.111.24.85","100.125.245.10"):
+        assert post_authorized(client,"http://100.77.131.28:8900","100.77.131.28:8900")
+    assert post_authorized(
+        "100.83.225.17",
+        "http://ichabodcrane.tail988b17.ts.net:8900",
+        "ichabodcrane.tail988b17.ts.net:8900",
+    )
+    assert not post_authorized("100.88.77.110","http://100.77.131.28:8900","100.77.131.28:8900")
+    assert not post_authorized("100.125.245.10", None, "100.77.131.28:8900")
+    assert not post_authorized(
+        "100.125.245.10",
+        "http://attacker.invalid",
+        "100.77.131.28:8900",
+    )
+    assert not post_authorized(
+        "100.125.245.10",
+        "http://attacker.invalid:8900",
+        "attacker.invalid:8900",
+    )
+
+
+def test_public_api_never_exposes_internal_or_regional_sportsbook_ids():
+    assert public_sportsbook({
+        "label":"NE @ SEA SEA -3.5 +108 @ BetMGM",
+        "sportsbook":"an_betmgm_nj",
+    })=="BetMGM"
+    assert public_sportsbook({
+        "sportsbook":"tog_novig",
+        "legs":[{"label":"NE @ SEA SEA -3.5 +108 @ Novig"}],
+    })=="Novig"
+
+
+def test_navigation_and_brand_use_typography_not_icons():
+    html=(Path(__file__).parent/"static"/"index.html").read_text(encoding="utf-8")
+    for forbidden in (
+        "ᚨ","ᛏ","ᚲ","⊘","<i></i>","RUN CONTRACT","Control Contract",
+        "MARKET SOURCES","ODDS SNAPSHOT","fair odds","calculator isolated",
+    ):
+        assert forbidden not in html
+    assert '<span class="mark">LF</span>' in html
+    assert 'id="truth"' not in html
+    assert html.count("ODIN Picks") == 1
+    assert "ODIN PICKS" not in html
+    assert 'id="parlayDock"' in html
+    assert "VIEW YOUR PARLAY" in html
+
+
+def test_public_facade_hides_operator_contract_surface():
+    public_source=(Path(__file__).parent/"odin_public.py").read_text(encoding="utf-8")
+    assert "PUBLIC READ-ONLY" not in public_source
+    assert "AUTHORIZED OPERATOR SURFACE" not in public_source
+    assert "audit" not in READ_ONLY_STYLE.lower()
+    assert ".telemetry span:nth-child(2)" in READ_ONLY_STYLE
+
+
+def test_public_facade_removes_internal_service_and_report_metadata():
+    payload=public_status_payload({
+        "ok":True,
+        "server_time_utc":"now",
+        "service":{"active":False,"state":"inactive","result":"success","substate":"dead","changed_at":"secret"},
+        "report":{
+            "file":"internal.json","file_modified_utc":"secret","model_version":"internal-model",
+            "generated_at_utc":"now","generated_at_local":"local","simulations_per_game":250000,
+            "season_type":"REG","week":1,"game_count":16,"avoid_count":0,
+            "singles":[{"selection":"JAX"}],"parlays":[{"odin_odds":-149}],
+        },
+    })
+    assert payload["service"] == {"active":False,"state":"ready","result":"success"}
+    assert set(payload["report"]) == {
+        "generated_at_utc","generated_at_local","simulations_per_game","season_type",
+        "week","game_count","avoid_count","singles","parlays",
+    }
+    assert MAX_REQUEST_TARGET == 4096
+    assert MAX_CONCURRENT_REQUESTS == 32
+
+
+def test_public_facade_has_hardening_headers_and_no_upstream_error_detail():
+    source=(Path(__file__).parent/"odin_public.py").read_text(encoding="utf-8")
+    for required in (
+        "Strict-Transport-Security", "Permissions-Policy",
+        "Cross-Origin-Opener-Policy", "Cross-Origin-Embedder-Policy",
+        "Cross-Origin-Resource-Policy", "Origin-Agent-Cluster",
+        "X-Permitted-Cross-Domain-Policies", "BoundedThreadingHTTPServer",
+        "request.settimeout(10)", "do_TRACE = do_HEAD",
+    ):
+        assert required in source
+    assert '"detail": str(exc)' not in source
+    assert 'server_version = "ODINPublic/1"' not in source
+    assert PUBLIC_PARLAY_ERRORS == {
+        "Choose 2 through 6 picks.",
+        "One or more picks are no longer available. Choose your picks again.",
+        "ODIN could not calculate this parlay. Choose a different combination.",
+    }
+
+
+def test_public_facade_rate_limits_request_floods():
+    handler=object.__new__(Handler)
+    with Handler._rate_lock:
+        Handler._request_times.clear()
+    assert all(handler._rate_allowed() for _ in range(RATE_LIMIT_REQUESTS))
+    assert not handler._rate_allowed()
+    assert all(handler._parlay_rate_allowed() for _ in range(PARLAY_RATE_LIMIT_REQUESTS))
+    assert not handler._parlay_rate_allowed()
+    with Handler._rate_lock:
+        Handler._request_times.clear()
+        Handler._parlay_request_times.clear()
+
+
+def test_odin_services_run_with_restricted_permissions():
+    root=Path(__file__).parent
+    for name in ("odin-nfl-public.service","odin-nfl-control.service"):
+        text=(root/name).read_text(encoding="utf-8")
+        for required in (
+            "/usr/bin/bwrap","--cap-drop ALL","--clearenv","UMask=0077",
+            "MemoryMax=","TasksMax=","LimitNOFILE=","CPUQuota=",
+        ):
+            assert required in text
+    public_text=(root/"odin-nfl-public.service").read_text(encoding="utf-8")
+    for required in (
+        "--unshare-all","--share-net",
+        "--ro-bind /home/the_founder/.local/share/odin-lineforge-nfl/public-runtime /app",
+        "--setenv HOME /nonexistent",
+    ):
+        assert required in public_text
+    control_text=(root/"odin-nfl-control.service").read_text(encoding="utf-8")
+    for required in (
+        "--unshare-user","--ro-bind /home/the_founder/.local/share/odin-lineforge-nfl/data /odin-data",
+        "--bind /run/user/%U/odin-nfl-control /odin-trigger",
+        "--ro-bind /run/user/%U/odin-nfl-cycle.lock /odin-cycle.lock",
+    ):
+        assert required in control_text
+    assert "/run/user/%U/bus" not in control_text
+    assert "--setenv ODIN_CONTROL_ALLOWED_CLIENTS 100.77.131.28,100.81.17.74,100.83.225.17,100.102.146.81,100.111.24.85,100.125.245.10" in control_text
+    assert "--setenv ODIN_CONTROL_ALLOWED_CLIENTS 127.0.0.1" not in control_text
+    worker_text=(root/"odin-nfl-worker.service").read_text(encoding="utf-8")
+    assert "odin-worker-sandbox.py" in worker_text
+    assert "EnvironmentFile=%h/.config/odin-lineforge-nfl/odin.env" in worker_text
+    wrapper_path=root/"engine-patch"/"odin-worker-sandbox.py"
+    if not wrapper_path.is_file():
+        wrapper_path=Path.home()/".local/share/odin-lineforge-nfl/app/scripts/odin-worker-sandbox.py"
+    wrapper=wrapper_path.read_text(encoding="utf-8")
+    for required in ("os.memfd_create","--unshare-all","--cap-drop","--clearenv","ODIN_WORKER_SECRET_FILE"):
+        assert required in wrapper
+    trigger_path=(root/"odin-nfl-run-trigger.path").read_text(encoding="utf-8")
+    trigger_service=(root/"odin-nfl-run-trigger.service").read_text(encoding="utf-8")
+    assert "PathExists=/run/user/%U/odin-nfl-control/run" in trigger_path
+    assert "Wants=odin-nfl-cycle.service" in trigger_service
+    assert "StartLimitBurst=12" in trigger_service
+
+
+def test_vizio_browser_is_owned_by_a_separate_service():
+    root=Path(__file__).parent
+    display=(root/"odin-nfl-display.service").read_text(encoding="utf-8")
+    for required in (
+        "EnvironmentFile=%h/.config/odin-lineforge-nfl/display.env",
+        "ExecStart=/snap/bin/chromium",
+        "--user-data-dir=%h/snap/chromium/common/odin-vizio-browser",
+        "Restart=on-failure","MemoryMax=2G","TasksMax=256",
+    ):
+        assert required in display
+    push=root/"engine-patch"/"push-vizio.sh"
+    if not push.is_file():
+        push=root/"push-vizio.sh"
+    if not push.is_file():
+        push=Path.home()/".local/bin/push-vizio.sh"
+    source=push.read_text(encoding="utf-8")
+    assert "systemctl --user restart odin-nfl-display.service" in source
+    assert "setsid /snap/bin/chromium" not in source
+
+
+def test_panel_renders_only_odin_probability_and_odin_odds():
+    javascript = (Path(__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    assert '"odin_probability"' in javascript
+    assert "odin_odds" in javascript
+    assert "ODIN odds" in javascript
+    for forbidden in (
+        "Market probability", "Published edge", "Published EV", "Best observed price",
+        "Sportsbook", "fair odds", "Canonical picks", "calculator isolated",
+        "ODIN DECIMAL", "odin_decimal", "publish gates", "withheld", "honesty",
+        "bottleneck", "vetted", "internal",
+    ):
+        assert forbidden not in javascript
+    assert '"quoted_decimal"' not in javascript
+    assert '["label", "selection", "pick", "bet"]' in javascript
+    assert "ODIN projection" in javascript
+    assert "ODIN has no ${kind} right now." in javascript
+
+
+def test_custom_builder_accepts_any_two_through_six_odin_picks():
+    javascript = (Path(__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    assert "CUSTOM_PARLAY_MAX_LEGS = 6" in javascript
+    assert "Choose the picks you want." in javascript
+    assert "Choose only one pick from the same game" not in javascript
+    assert "Use ${sportsbookLabel(first)} for every leg" not in javascript
+    assert "/api/odin-parlay?" in javascript
+    assert "ODIN PROBABILITY" in javascript
+    assert "ODIN ODDS" in javascript
+    assert "ODIN FAIR" not in javascript
+    assert "YOUR PARLAY" in javascript
+    assert "parlayDockCount" in javascript
+    assert 'scrollIntoView({behavior:"smooth", block:"start"})' in javascript
+    parlay_source=inspect.getsource(custom_parlay_module)
+    assert "mode=ro&immutable=1" in parlay_source
+
+
+def test_payoff_calculators_cover_singles_custom_and_published_parlays():
+    root=Path(__file__).parent
+    javascript=(root/"static"/"app.js").read_text(encoding="utf-8")
+    for required in (
+        "PAYOFF CALCULATOR","BET AMOUNT","TOTAL PAYOUT","PROFIT",
+        'calculatorMarkup(`single:${id}`',
+        'calculatorMarkup(`custom:${customParlayIds.join("|")}`',
+        'calculatorMarkup(`published:${index}`',
+        "const openCalculatorIds = new Set()",
+        "function rememberOpenCalculators()",
+        'openCalculatorIds.has(key) ? " open" : ""',
+    ):
+        assert required in javascript
+    calculator=root/"static"/"parlay-calculator.js"
+    script=f"""
+const c=require({json.dumps(str(calculator))});
+const a=c.calculateParlayReturn(100,c.americanToDecimal(-200));
+const b=c.calculateParlayReturn(50,c.americanToDecimal(213));
+const six=c.combineAmericanPrices([-110,-110,-110,-110,-110,-110]);
+if(a.totalReturn!==150 || a.profit!==50) process.exit(1);
+if(b.totalReturn!==156.5 || b.profit!==106.5) process.exit(2);
+if(!six.valid || six.legCount!==6) process.exit(3);
+"""
+    result=subprocess.run(["node","-e",script],capture_output=True,text=True)
+    assert result.returncode==0,result.stderr
+
+
+def test_championship_picks_publish_the_500000_simulation_result():
+    root=Path(__file__).parent
+    html=(root/"static"/"index.html").read_text(encoding="utf-8")
+    css=(root/"static"/"style.css").read_text(encoding="utf-8")
+    for required in (
+        "500,000 FULL-SEASON SIMULATIONS","Championship Picks",
+        "AFC Champion","Buffalo Bills","20.33%",
+        "Jacksonville Jaguars","17.25%","Baltimore Ravens","15.93%",
+        "NFC Champion","Seattle Seahawks","31.27%",
+        "Los Angeles Rams","13.62%","Detroit Lions","11.32%",
+        "PROJECTED SUPER BOWL","SUPER BOWL CHAMPION","19.12%",
+    ):
+        assert required in html
+    assert "season-outlook" in css
+    assert "conference-picks" in css
+
+
+def test_ambient_runes_are_vector_only_motion_safe_and_noninteractive():
+    root=Path(__file__).parent
+    html=(root/"static"/"index.html").read_text(encoding="utf-8")
+    css=(root/"static"/"style.css").read_text(encoding="utf-8")
+    assert '<div class="ambient-runes" aria-hidden="true">' in html
+    assert html.count('class="ambient-rune rune-') == 10
+    assert html.count('viewBox="0 0 64 96" focusable="false"') == 10
+    assert html.count('class="rune-shape" pathLength="100"') == 10
+    assert html.count('class="rune-spark" pathLength="100"') == 10
+    assert "ᚨ" not in html and "ᛏ" not in html and "ᚲ" not in html
+    for required in (
+        ".ambient-runes{position:fixed","pointer-events:none",
+        "@keyframes rune-drift","@keyframes rune-awaken","@keyframes rune-fuse",
+        "stroke-dasharray:1.2 98.8","stroke-dashoffset:100",
+        "drop-shadow(0 0 24px currentColor)",
+        "@media(max-width:700px)","@media(prefers-reduced-motion:reduce)",
+        ".app{position:relative;z-index:1}",
+    ):
+        assert required in css
+
+
+def test_saved_parlays_have_twenty_pick_limit_and_roll_over_each_tuesday():
+    root=Path(__file__).parent
+    html=(root/"static"/"index.html").read_text(encoding="utf-8")
+    javascript=(root/"static"/"app.js").read_text(encoding="utf-8")
+    css=(root/"static"/"style.css").read_text(encoding="utf-8")
+    for required in (
+        "Saved Parlays","Saved on this device until Tuesday.",
+        'id="savedParlayCount"','id="savedParlayCards"',
+        "Save Parlay","compare up to 20 parlays until Tuesday",
+    ):
+        assert required in html
+    for required in (
+        'SAVED_PARLAYS_STORAGE_KEY = "odin:nfl:saved-parlays:v1"',
+        "MAX_SAVED_PARLAYS = 20",
+        "function parlayWeekKey(","function loadSavedParlays(",
+        "function persistSavedParlays()","function saveCustomParlay()",
+        "function renderSavedParlays()","data-save-custom",
+        "data-saved-delete","savedParlays.unshift(",
+        "date.getDay() + 5","calculatorMarkup(`saved:${item.id}`",
+        ").slice(0, MAX_SAVED_PARLAYS)",
+        "savedParlays.length >= MAX_SAVED_PARLAYS",
+        "You can save up to 20 parlays each week.",
+    ):
+        assert required in javascript
+    assert "saved-parlay-cards" in css
+
+
+def test_how_it_works_page_explains_the_real_odin_flow_in_plain_language():
+    html=(Path(__file__).parent/"static"/"index.html").read_text(encoding="utf-8")
+    for required in (
+        'data-tab="guide"', 'id="guide"', "How to Use ODIN", "Build a parlay",
+        "Read each pick", "How ODIN calculates a game",
+        "How ODIN calculates a parlay", "250,000 possible versions",
+        "keeping ODIN .3 as the foundation", "Moneyline", "Spread",
+        "Over/Under", "listed total",
+        "Payoff calculator", "total payout and profit",
+    ):
+        assert required in html
+    for forbidden in (
+        "provenance", "operator", "canonical", "no-vig", "fair odds",
+        "market source", "sportsbook",
+    ):
+        assert forbidden not in html.lower()
+
+
+def test_forgefront_attribution_uses_verified_customer_links_once():
+    html=(Path(__file__).parent/"static"/"index.html").read_text(encoding="utf-8")
+    assert html.count("A <a ") == 1
+    assert 'href="https://forgefront-systems.vercel.app/"' in html
+    assert 'href="https://forgefront-systems.vercel.app/products.html"' in html
+    assert "A ForgeFront System by Wake Industries" not in html
+    assert html.count('target="_blank" rel="noopener noreferrer"') == 2
+
+
+def test_custom_parlay_endpoint_only_accepts_current_odin_picks(monkeypatch):
+    monkeypatch.setattr(
+        "odin_control._latest_report",
+        lambda: (None, {
+            "model_picks": [
+                {"pick_id":"model:g1:winner","game_id":"g1","selection":"H1","home":"H1","away":"A1","win_probability":.6},
+                {"pick_id":"model:g2:winner","game_id":"g2","selection":"H2","home":"H2","away":"A2","win_probability":.6},
+                {"pick_id":"model:g3:winner","game_id":"g3","selection":"H3","home":"H3","away":"A3","win_probability":.6},
+            ],
+            "straight_picks": [
+                {"decision_id":"spread-g1","game_id":"g1","market_type":"spreads","selection":"H1","line":-3.5,"fair_probability":.6,"odin_fair_american":-150},
+            ],
+        }),
+    )
+    monkeypatch.setattr(
+        "odin_control.quote_published_parlay",
+        lambda path, ids: {
+            "valid":True, "leg_count":len(ids), "joint_probability":.25,
+            "push_probability":0.0, "fair_decimal":4.0, "fair_american":300,
+        },
+    )
+    assert custom_parlay_snapshot(["model:g1:winner", "spread-g1"]) == {
+        "valid":True, "leg_count":2, "odin_probability":.25,
+        "push_probability":0.0, "odin_odds":300,
+    }
+    try:
+        custom_parlay_snapshot(["model:g1:winner", "outside"])
+    except ValueError as exc:
+        assert str(exc) == "One or more picks are no longer available. Choose your picks again."
+    else:
+        raise AssertionError("non-current pick was accepted")
+    assert "/api/odin-parlay" in ALLOWED_GET_PATHS
+
+
+def test_public_singles_include_real_moneyline_spread_and_total_without_market_metadata():
+    report={
+        "model_picks":[{
+            "pick_id":"model:g1:winner","game_id":"g1","away":"A1","home":"H1",
+            "selection":"H1","win_probability":.61,"push_probability":.01,
+            "odin_odds":-159,"expected_margin":4.2,"fair_total":45.3,
+            "expected_home_score":24.75,"expected_away_score":20.55,
+        }],
+        "straight_picks":[
+            {"decision_id":"spread","game_id":"g1","market_type":"spreads","selection":"H1",
+             "line":-3.5,"fair_probability":.56,"push_probability":0,"odin_fair_american":-127,
+             "sportsbook":"hidden","price_american":-110,"edge":.04,"ev":.08},
+            {"decision_id":"total","game_id":"g1","market_type":"totals","selection":"Over",
+             "line":44.5,"fair_probability":.55,"push_probability":.01,"odin_fair_american":-125},
+            {"decision_id":"losing-side","game_id":"g1","market_type":"spreads","selection":"A1",
+             "line":3.5,"fair_probability":.45,"push_probability":0,"odin_fair_american":122},
+        ],
+    }
+    singles=_published_singles(report)
+    assert [(item["pick_type"],item["label"]) for item in singles] == [
+        ("Moneyline","H1 to win"),("Spread","H1 -3.5"),("Over/Under","Over 44.5"),
+    ]
+    assert all(
+        not {"sportsbook","price_american","market_probability","edge","ev"}.intersection(item)
+        for item in singles
+    )
+
+
+def test_parlay_calculator_returns_total_and_profit_for_each_ticket():
+    calculator = Path(__file__).parent / "static" / "parlay-calculator.js"
+    script = (
+        f"const c=require({json.dumps(str(calculator))});"
+        "console.log(JSON.stringify(["
+        "c.calculateParlayReturn(10,6.89),"
+        "c.calculateParlayReturn(10,7.328695652173913),"
+        "c.calculateParlayReturn('',6.89),"
+        "c.calculateParlayReturn(-5,6.89)"
+        "]));"
+    )
+    result = subprocess.run(
+        ["node", "-e", script], capture_output=True, text=True, check=True
+    )
+    valid, hidden_precision, empty, negative = json.loads(result.stdout)
+    assert valid == {"valid": True, "totalReturn": 68.9, "profit": 58.9}
+    assert hidden_precision == {"valid": True, "totalReturn": 73.29, "profit": 63.29}
+    assert empty == {"valid": False, "totalReturn": 0, "profit": 0}
+    assert negative == {"valid": False, "totalReturn": 0, "profit": 0}

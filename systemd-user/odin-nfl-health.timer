@@ -1,0 +1,11 @@
+[Unit]
+Description=Run ODIN LINEFORGE diagnostic every six hours
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=6h
+Persistent=true
+Unit=odin-nfl-health.service
+
+[Install]
+WantedBy=timers.target

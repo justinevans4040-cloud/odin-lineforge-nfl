@@ -1,0 +1,22 @@
+[Unit]
+Description=ODIN LINEFORGE NFL operator control panel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStartPre=/usr/bin/install -d -m 0700 /run/user/%U/odin-nfl-control
+ExecStartPre=/usr/bin/touch /run/user/%U/odin-nfl-cycle.lock
+ExecStartPre=/usr/bin/chmod 0600 /run/user/%U/odin-nfl-cycle.lock
+ExecStart=/usr/bin/bwrap --unshare-user --unshare-ipc --unshare-uts --unshare-cgroup --die-with-parent --new-session --cap-drop ALL --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind /lib64 /lib64 --proc /proc --dev /dev --tmpfs /tmp --dir /home --dir /home/the_founder --ro-bind /home/the_founder/.local/share/odin-lineforge-nfl/control /app --ro-bind /home/the_founder/.local/share/odin-lineforge-nfl/app/src /odin-src --ro-bind /home/the_founder/.local/share/odin-lineforge-nfl/data /odin-data --bind /run/user/%U/odin-nfl-control /odin-trigger --ro-bind /run/user/%U/odin-nfl-cycle.lock /odin-cycle.lock --chdir /app --clearenv --setenv HOME /nonexistent --setenv PATH /usr/bin:/bin --setenv ODIN_ROOT /odin-data --setenv ODIN_APP_SRC /odin-src --setenv ODIN_CONTROL_HOST 100.77.131.28 --setenv ODIN_CONTROL_PORT 8900 --setenv ODIN_CONTROL_ALLOWED_CLIENTS 100.77.131.28,100.81.17.74,100.83.225.17,100.102.146.81,100.111.24.85,100.125.245.10 --setenv ODIN_CONTROL_ALLOWED_HOSTS 100.77.131.28:8900,ichabodcrane:8900,ichabodcrane.tail988b17.ts.net:8900 --setenv ODIN_CONTROL_TRIGGER_DIR /odin-trigger --setenv ODIN_CYCLE_LOCK /odin-cycle.lock /usr/bin/python3 /app/odin_control.py
+WorkingDirectory=/home/the_founder/.local/share/odin-lineforge-nfl/control
+Restart=on-failure
+RestartSec=3
+UMask=0077
+MemoryMax=768M
+TasksMax=24
+LimitNOFILE=128
+CPUQuota=100%
+
+[Install]
+WantedBy=default.target

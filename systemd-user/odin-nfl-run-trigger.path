@@ -1,0 +1,9 @@
+[Unit]
+Description=ODIN LINEFORGE guarded manual run trigger
+
+[Path]
+PathExists=/run/user/%U/odin-nfl-control/run
+Unit=odin-nfl-run-trigger.service
+
+[Install]
+WantedBy=default.target
