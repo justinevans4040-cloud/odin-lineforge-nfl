@@ -49,7 +49,7 @@ class BettingOptimizer:
     def _samples(self, category):
         rows = self.db.all(
             """WITH ranked AS (
-             SELECT p.game_id,p.week,p.report_generated_at,p.fair_probability,
+             SELECT p.season,p.game_id,p.week,p.report_generated_at,p.fair_probability,
              g.grade,ROW_NUMBER() OVER (
                 PARTITION BY p.season,p.week,p.game_id,p.category
                 ORDER BY p.report_generated_at DESC,p.pick_id DESC
@@ -57,10 +57,11 @@ class BettingOptimizer:
              FROM published_predictions p JOIN prediction_grades g ON g.pick_id=p.pick_id
              WHERE p.category=? AND g.grade IN ('WIN','LOSS')
              AND p.fair_probability IS NOT NULL)
-             SELECT report_generated_at,fair_probability,grade FROM ranked
-             WHERE rn=1 ORDER BY report_generated_at""", (category,))
-        return [(float(r["fair_probability"]), 1.0 if r["grade"]=="WIN" else 0.0) for r in rows
-                if 0 < float(r["fair_probability"]) < 1]
+             SELECT season,week,game_id,report_generated_at,fair_probability,grade FROM ranked
+             WHERE rn=1 ORDER BY season,week,game_id""", (category,))
+        return [(int(r["season"]), int(r["week"]), str(r["game_id"]),
+                 float(r["fair_probability"]), 1.0 if r["grade"]=="WIN" else 0.0)
+                for r in rows if 0 < float(r["fair_probability"]) < 1]
 
     def train(self):
         existing = active_parameters(self.db)
@@ -74,10 +75,20 @@ class BettingOptimizer:
                 evidence["reason"] = "insufficient_pregame_outcomes"
                 metrics[category] = evidence
                 continue
-            split = max(1, int(len(rows)*0.70))
-            train, holdout = rows[:split], rows[split:]
-            if len(holdout) < self.min_validation:
-                evidence["reason"] = "insufficient_holdout"
+            # Do not train on a Sunday slate and validate on the same Sunday.
+            # Hold out complete future weeks: no shared game-week outcomes.
+            weeks = sorted({(season, week) for season,week,_,_,_ in rows})
+            if len(weeks) < 5:
+                evidence["reason"] = "insufficient_distinct_weeks"
+                metrics[category] = evidence
+                continue
+            cutoff = weeks[-max(2, math.ceil(len(weeks)*0.30))]
+            train = [(p,y) for season,week,gid,p,y in rows if (season,week) < cutoff]
+            holdout = [(p,y) for season,week,gid,p,y in rows if (season,week) >= cutoff]
+            evidence["train_weeks"] = [list(x) for x in weeks if x < cutoff]
+            evidence["holdout_weeks"] = [list(x) for x in weeks if x >= cutoff]
+            if len(holdout) < self.min_validation or len(train) < self.min_samples:
+                evidence["reason"] = "insufficient_disjoint_holdout"
                 metrics[category] = evidence
                 continue
             prior = 30.0
@@ -97,7 +108,7 @@ class BettingOptimizer:
             metrics[category] = evidence
         fingerprint = hashlib.sha256(json.dumps(
             {"samples": {cat:self._samples(cat) for cat in CATEGORIES},
-             "optimizer": "pregame-calibration-v1"},
+             "optimizer": "pregame-calibration-v2-week-disjoint"},
             sort_keys=True,separators=(",",":")).encode()).hexdigest()
         if self.db.one("SELECT policy_id FROM betting_policy_versions WHERE fingerprint=?",(fingerprint,)):
             return {"reused": True, "activated": False, "metrics": metrics}
