@@ -173,6 +173,43 @@ def main(argv: list[str] | None = None) -> int:
         coverage = verify_completed_game_coverage(db, settings.data_dir.parent/'final-scores-live.json')
         audit = PublishedPickLedger(db, settings.data_dir/'reports').run()
         model = BettingOptimizer(db).train()
+        # Materialize the canonical engine's grading. The display only renders
+        # this evidence; it must never independently score or price games.
+        from datetime import datetime, timezone
+        by_category=[]
+        for category in audit['categories']:
+            item=dict(category)
+            completed=int(item['wins'])+int(item['losses'])
+            item['graded_count']=completed
+            item['win_percentage']=round(100.0*int(item['wins'])/completed,2) if completed else None
+            by_category.append(item)
+        total_wins=sum(int(x['wins']) for x in by_category)
+        total_losses=sum(int(x['losses']) for x in by_category)
+        sample=total_wins+total_losses
+        dashboard_evidence={
+            'generated_at_utc':datetime.now(timezone.utc).isoformat().replace('+00:00','Z'),
+            'kind':'ODIN_ENGINE_VERIFIED_PREGAME_PICK_LEDGER',
+            'settlement_coverage':coverage,
+            'grades':audit['grades'],
+            'categories':by_category,
+            'total_wins':total_wins,'total_losses':total_losses,
+            'overall_win_percentage':round(100.0*total_wins/sample,2) if sample else None,
+            'betting_optimizer_active':bool(
+                db.one("SELECT 1 FROM betting_policy_versions WHERE status='active' LIMIT 1")
+            ),
+            'minimum_pregame_samples_met':{
+                k:bool(v.get('eligible')) for k,v in model['metrics'].items()
+            },
+            'performance_scope':'documented pregame selections; not actual bets or profit',
+        }
+        target=settings.data_dir/'reports'/'current-performance.json'
+        target.parent.mkdir(parents=True,exist_ok=True)
+        temporary=target.with_name('.'+target.name+'.tmp')
+        try:
+            temporary.write_text(json.dumps(dashboard_evidence,sort_keys=True),encoding='utf-8')
+            os.replace(temporary,target)
+        finally:
+            if temporary.exists():temporary.unlink()
         print(json.dumps({'settlement_coverage':coverage,'pick_ledger':audit,'betting_calibration':model},sort_keys=True))
         return 0
     if args.command=='settle-week':
