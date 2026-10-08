@@ -80,3 +80,23 @@ def test_ledger_straights_and_parlays_are_graded_and_versioned(tmp_path):
     assert ledger.run()["new"] == 0
 
 
+
+def test_learning_fails_closed_when_final_not_settled(tmp_path):
+    import pytest
+    from odin_nfl.health import verify_completed_game_coverage
+    db = Database(tmp_path/"odin.sqlite")
+    db.migrate()
+    with db.transaction() as con:
+        con.execute("INSERT INTO games VALUES(?,?,?,?,?,?,?)",
+                    ("2026_04_ATL_NO",4,2026,"2026-10-05T20:15:00","NO","ATL",""))
+    path=tmp_path/"final-scores-live.json"
+    path.write_text(json.dumps({"games":[{"game_id":"2026_4_ATL_NO","season":2026,"week":4,
+                                         "home_team":"NO","away_team":"ATL",
+                                         "home_score":24,"away_score":45,"status":"STATUS_FINAL"}]}))
+    with pytest.raises(RuntimeError,match="unsettled"):
+        verify_completed_game_coverage(db,path)
+    with db.transaction() as con:
+        con.execute("INSERT INTO settlements VALUES(?,?,?,?,?,?)",
+                    ("s1","2026_04_ATL_NO",24,45,"2026-10-06T12:00:00Z",1))
+    assert verify_completed_game_coverage(db,path)["final_scores_checked"] == 1
+
