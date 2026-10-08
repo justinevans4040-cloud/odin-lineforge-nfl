@@ -73,6 +73,7 @@ def public_status_payload(payload: dict) -> dict:
             "betting_calibration",
             "learning_applied",
             "performance",
+            "season_outlook",
             "source_version_match",
             "odds_snapshot_at",
         )

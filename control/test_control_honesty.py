@@ -118,7 +118,7 @@ def test_public_facade_removes_internal_service_and_report_metadata():
         "generated_at_utc","generated_at_local","simulations_per_game","season_type",
         "week","game_count","avoid_count","singles","parlays",
         "report_id","model_id","source","betting_calibration",
-        "learning_applied","performance","source_version_match","odds_snapshot_at",
+        "learning_applied","performance","season_outlook","source_version_match","odds_snapshot_at",
     }
     assert MAX_REQUEST_TARGET == 4096
     assert MAX_CONCURRENT_REQUESTS == 32
@@ -355,11 +355,12 @@ def test_how_it_works_page_explains_the_real_odin_flow_in_plain_language():
         "Payoff calculator", "total payout and profit",
     ):
         assert required in html
+    guide_html=html[html.index('<section id="guide"'):]
     for forbidden in (
         "provenance", "operator", "canonical", "no-vig", "fair odds",
         "market source", "sportsbook",
     ):
-        assert forbidden not in html.lower()
+        assert forbidden not in guide_html.lower()
 
 
 def test_forgefront_attribution_uses_verified_customer_links_once():
@@ -530,3 +531,71 @@ def test_dashboard_refresh_is_not_disabled_while_parlay_is_selected():
     assert "currentReportId" in script
     assert "renderPerformance(report.performance)" in script
     assert "sourceNumber(input)" in script
+
+
+def test_futures_only_display_actual_model_matched_500k_run(tmp_path,monkeypatch):
+    import odin_control
+    from pathlib import Path
+    monkeypatch.setattr(odin_control,"REPORTS",tmp_path)
+    version="core+adaptive-test-active"
+    top=[{"team":"SEA","champion_probability":.38}]
+    top.extend({"team":f"TEAM{i}","champion_probability":.02} for i in range(31))
+    payload={
+        "active_odin_model":version,
+        "published_week5_sha256":"exact-immutable-report-hash",
+        "created_at_utc":"2026-10-08T10:00:00Z",
+        "source_schedule_verified_count":272,
+        "espn_final_scores_crosschecked_with_odin":64,
+        "future_regular_games":208,
+        "top_contenders":top,
+        "simulations":{"total_simulations":500000,"matchup_probability":{"SEA vs BUF":.08}},
+    }
+    (tmp_path/"season-outlook-2026.json").write_text(json.dumps(payload))
+    result=odin_control._current_futures({"model_version":version},"exact-immutable-report-hash",False)
+    assert result["valid"] and result["simulation_count"]==500000
+    assert result["favorite"]["team"]=="SEA"
+    assert result["most_likely_matchup"]["teams"]=="SEA vs BUF"
+    assert result["verified_completed_scores"]==64
+    assert not odin_control._current_futures({"model_version":version},"other-report",False)["valid"]
+    assert not odin_control._current_futures({"model_version":"prior-model"},"exact-immutable-report-hash",False)["valid"]
+    assert not odin_control._current_futures({"model_version":version},"exact-immutable-report-hash",True)["valid"]
+
+
+def test_superbowl_widget_has_no_fabricated_champion(monkeypatch):
+    from pathlib import Path
+    root=Path(__file__).parent
+    page=(root/"static/index.html").read_text()
+    js=(root/"static/app.js").read_text()
+    assert 'id="sbFavorite"' in page
+    assert 'id="sbTopTeams"' in page
+    assert "500,000 FULL-SEASON SIMULATIONS" not in page
+    assert "function renderSeasonOutlook" in js
+    assert "renderSeasonOutlook(report.season_outlook)" in js
+    assert 'id="performanceWeeks"' in page
+    assert "summary.weekly" in js
+
+
+def test_futures_readonly_payload_is_projection_metadata_not_proprietary_math():
+    public=public_status_payload({"ok":True,"report":{
+        "season_outlook":{
+            "valid":True,"favorite":{"team":"SEA","champion_probability":.15},
+            "simulation_count":500000,"model_id":"public-fingerprint",
+        },
+        "model_version":"SECRET_PROPRIETARY_WEIGHTS",
+        "singles":[],
+    }})
+    assert public["report"]["season_outlook"]["favorite"]["team"]=="SEA"
+    assert "model_version" not in public["report"]
+    assert "SECRET_PROPRIETARY_WEIGHTS" not in json.dumps(public)
+
+
+def test_betting_quote_timestamp_and_executability_warning_visible():
+    from pathlib import Path
+    root=Path(__file__).parent
+    html=(root/"static/index.html").read_text()
+    script=(root/"static/app.js").read_text()
+    assert 'id="oddsEvidenceState"' in html
+    assert "NOT independently confirmed" in html
+    assert 'ageMinutes > 15' in script
+    assert "bet acceptance have NOT been independently verified" in script
+

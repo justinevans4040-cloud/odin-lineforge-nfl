@@ -285,11 +285,40 @@ function parlayCard(p, index) {
   return `<article class="card"><h3>${esc(label)}</h3><dl><div><dt>Legs</dt><dd>${legs.length}</dd></div><div><dt>ODIN probability</dt><dd>${esc(pct(prob))}</dd></div><div><dt>ODIN odds</dt><dd>${odinAmerican > 0 ? "+" : ""}${esc(Number.isFinite(odinAmerican) ? odinAmerican : "—")}</dd></div></dl><p>${legs.map(x => esc(value(x,["selection","pick","label"],JSON.stringify(x)))).join(" · ")}</p>${calculatorMarkup(`published:${index}`, odinAmerican)}</article>`;
 }
 
+function renderSeasonOutlook(outlook) {
+  if (!outlook || outlook.valid !== true) {
+    $("sbStatus").textContent = outlook && outlook.status ? String(outlook.status).replaceAll("_", " ") : "AWAITING ODIN SEASON SIMULATION";
+    $("sbFavorite").textContent = "AWAITING VERIFIED RUN";
+    $("sbFavoriteChance").textContent = "?";
+    $("sbMostLikelyMatchup").textContent = "A new 500,000-season projection will appear only after it matches the active Ichabod model and published report.";
+    $("sbTopTeams").innerHTML = "";
+    $("sbCalculationProvenance").textContent = "No old Super Bowl picks or hardcoded percentages are displayed.";
+    return;
+  }
+  const favorite = outlook.favorite || {};
+  const top = Array.isArray(outlook.top_contenders) ? outlook.top_contenders : [];
+  const matchup = outlook.most_likely_matchup;
+  $("sbStatus").textContent = Number(outlook.simulation_count).toLocaleString() + " SIMULATED SEASONS";
+  $("sbFavorite").textContent = favorite.team || "?";
+  $("sbFavoriteChance").textContent = pct(favorite.champion_probability);
+  $("sbMostLikelyMatchup").textContent = matchup ? "Most frequent Super Bowl pairing: " + matchup.teams + " (" + pct(matchup.probability) + " of simulated seasons)" : "No repeatable championship matchup available";
+  $("sbTopTeams").innerHTML = top.map(row =>
+    `<div><span>${esc(row.team)}</span><strong>${esc(pct(row.champion_probability))}</strong></div>`
+  ).join("");
+  $("sbCalculationProvenance").textContent =
+    Number(outlook.verified_completed_scores) + " independently cross-checked NFL finals ? " +
+    Number(outlook.source_schedule_count) + " official scheduled games ? " +
+    Number(outlook.future_regular_games) + " remaining regular-season games ? " +
+    "Model " + (outlook.model_id || "unknown") + " ? " +
+    "Projected " + prettyTime(outlook.generated_at_utc);
+}
+
 function renderPerformance(summary) {
   if (!summary || summary.kind !== "ODIN_ENGINE_VERIFIED_PREGAME_PICK_LEDGER") {
     $("performanceUpdated").textContent = "Waiting for a verified engine ledger";
     $("performanceTotals").textContent = "No verified grading published yet.";
     $("performanceCategories").innerHTML = "";
+    $("performanceWeeks").innerHTML = "";
     return;
   }
   $("performanceUpdated").textContent = "Engine graded: " + prettyTime(summary.generated_at_utc);
@@ -303,6 +332,20 @@ function renderPerformance(summary) {
   $("performanceCategories").innerHTML = categories.length
     ? categories.map(item => `<div><span>${esc(categoryNames[item.category] || item.category)}</span><strong>${esc(item.wins)} W / ${esc(item.losses)} L</strong><b>${esc(item.win_percentage === null ? "?" : String(item.win_percentage) + "%")}</b></div>`).join("")
     : "<p>Awaiting completed pregame selections.</p>";
+  const weeks = Array.isArray(summary.weekly) ? summary.weekly : [];
+  $("performanceWeeks").innerHTML = weeks.map(item => {
+    const invalid = Number(item.excluded_invalid_provenance || 0);
+    const late = Number(item.excluded_late || 0);
+    const pending = Number(item.pending || 0);
+    const record = item.wins + " W / " + item.losses + " L";
+    const status = invalid
+      ? invalid + " EXCLUDED: UNVERIFIABLE MODEL DATE"
+      : (pending && !item.wins && !item.losses)
+        ? pending + " UNSETTLED"
+        : (late ? late + " AFTER KICKOFF EXCLUDED" : "PREGAME RECORD");
+    const hit = item.win_percentage == null ? "?" : item.win_percentage + "%";
+    return `<div><span>WEEK ${esc(item.week)}</span><strong>${esc(record)}</strong><b>${esc(hit)}</b><small>${esc(status)}</small></div>`;
+  }).join("");
 }
 
 async function refresh() {
@@ -328,7 +371,16 @@ async function refresh() {
     $("learningState").textContent = report.learning_applied === true ? "ADAPTIVE MODEL ACTIVE" : "BASE MODEL";
     $("betCalibration").textContent = report.betting_calibration || "UNVERIFIED";
     $("sourceOddsTime").textContent = prettyTime(report.odds_snapshot_at);
+    const quoteTime = Date.parse(report.odds_snapshot_at || "");
+    const ageMinutes = Number.isFinite(quoteTime) ? Math.max(0, Math.round((Date.now() - quoteTime) / 60000)) : null;
+    const stale = ageMinutes === null || ageMinutes > 15;
+    $("oddsEvidenceState").textContent = stale ? "QUOTE PRICES ARE STALE / UNVERIFIED" : "RECENT QUOTES; EXECUTABILITY UNVERIFIED";
+    $("oddsEvidenceDetails").textContent = (ageMinutes === null
+      ? "Price timestamp not available."
+      : "Last captured sportsbook snapshot: " + ageMinutes + " minutes ago. ") +
+      "ODIN probabilities and EV are model estimates. Bookmaker prices, limits, eligibility, line movement and bet acceptance have NOT been independently verified. Check the actual betting slip before relying on any quoted return.";
     renderPerformance(report.performance);
+    renderSeasonOutlook(report.season_outlook);
     $("guideSims").textContent = report.simulations_per_game ? Number(report.simulations_per_game).toLocaleString() : "a published number of";
     $("slate").textContent = report.week ? `${report.season_type || "NFL"} WEEK ${report.week}` : "?";
     $("sims").textContent = report.simulations_per_game ? Number(report.simulations_per_game).toLocaleString() : "?";
@@ -362,7 +414,9 @@ async function refresh() {
     customParlayRequest++;
     $("engineState").textContent = "CONNECTION LOST";
     $("sourceMatch").textContent = "ICHABOD CONNECTION FAILED";
+    $("oddsEvidenceState").textContent = "CURRENT QUOTE PRICES UNAVAILABLE";
     renderPerformance(null);
+    renderSeasonOutlook(null);
     $("singleCount").textContent = "0";
     $("publishedSingles").textContent = "0";
     $("parlayCount").textContent = "0";

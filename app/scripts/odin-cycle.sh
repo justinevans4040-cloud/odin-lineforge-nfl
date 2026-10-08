@@ -143,6 +143,22 @@ export PYTHONPATH="$APP_DIR/src"
 "$PYTHON" -m odin_nfl "${ARGS[@]}"
 cycle_rc=$?
 
+# The Super Bowl projection is generated afresh from the active ODIN model,
+# the just-published report, verified ESPN finals and full official schedule.
+# Failure is nonfatal for weekly picks, but the dashboard checks model+hash
+# and will NOT show the prior projection as current.
+if [[ "$SEASON_TYPE" == "REG" && "$SEASON" == "2026" && "${ODIN_FUTURES_AUTORUN:-1}" == "1" ]]; then
+  FUTURES_SCRIPT="$APP_DIR/scripts/project_full_season.py"
+  if [[ -f "$FUTURES_SCRIPT" ]]; then
+    echo "ODIN_FUTURES: recalculating 500000 seasons with current active model"
+    if ! "$PYTHON" "$FUTURES_SCRIPT" --root "$ODIN_ROOT" --fetch-current-schedule --simulations 500000 --draws-per-future-game 2500 --output "$ODIN_ROOT/data/reports/season-outlook-2026.json"; then
+      echo "ODIN_FUTURES_WARN: full-season simulation blocked or incomplete; stale output withheld" >&2
+    fi
+  else
+    echo "ODIN_FUTURES_WARN: missing full-season simulator" >&2
+  fi
+fi
+
 RENDER_SCRIPT="$APP_DIR/scripts/render-picks-mobile.py"
 if [[ -f "$RENDER_SCRIPT" ]]; then
   if ! "$PYTHON" "$RENDER_SCRIPT" --root "$ODIN_ROOT" --season "$SEASON" --season-type "$SEASON_TYPE"; then
@@ -163,3 +179,4 @@ if [[ "${ODIN_PUSH_VIZIO:-1}" != "0" && -x "$HOME/.local/bin/push-vizio.sh" ]]; 
 fi
 
 exit "$cycle_rc"
+
