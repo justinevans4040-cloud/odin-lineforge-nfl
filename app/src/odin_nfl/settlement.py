@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from .db import Database
 from .domain import canonical_json
 from .models import margin_factor_signals, total_factor_signals
+from .temporal import is_pregame_forecast
 
 
 def utc_now() -> str:
@@ -30,7 +31,12 @@ class SettlementEngine:
         revision=(int(previous['r']) if previous and previous['r'] is not None else 0)+1
         settlement_id=str(uuid.uuid4())
         now=utc_now()
-        forecasts=self.database.all('SELECT * FROM core_forecasts WHERE game_id=? ORDER BY created_at',(game_id,))
+        forecasts=self.database.all(
+            'SELECT cf.*,fs.observed_at AS feature_observed_at FROM core_forecasts cf '
+            'JOIN feature_snapshots fs ON fs.feature_snapshot_id=cf.feature_snapshot_id '
+            'WHERE cf.game_id=? ORDER BY cf.created_at',(game_id,)
+        )
+        game=self.database.one('SELECT commence_time,season FROM games WHERE game_id=?',(game_id,))
         if not forecasts:
             raise ValueError('cannot settle game with no forecasts')
         actual_margin=actual_home-actual_away
@@ -109,21 +115,66 @@ def _looks_final(row) -> bool:
     return bool(result and any(ch.isdigit() for ch in result) and ('-' in result or ' ' in result))
 
 
-def settle_schedule_rows(database: Database, rows) -> dict[str,int]:
-    engine=SettlementEngine(database)
-    settled=skipped=errors=0
+def _normalize_team(value: str) -> str:
+    team = str(value or "").strip().upper()
+    return {"LAR": "LA", "JAC": "JAX", "WSH": "WAS"}.get(team, team)
+
+
+def _resolve_game_id(database: Database, row: dict) -> str | None:
+    """Match a final to a unique registered game, never a guessed primary key."""
+    game_id = str(row.get("game_id") or "").strip()
+    direct = database.one(
+        "SELECT game_id, season, week, home_team, away_team FROM games WHERE game_id=?",
+        (game_id,),
+    ) if game_id else None
+    season, week = row.get("season"), row.get("week")
+    home, away = _normalize_team(row.get("home_team")), _normalize_team(row.get("away_team"))
+    if direct is not None and (
+        (not home and not away) or
+        (_normalize_team(direct["home_team"]), _normalize_team(direct["away_team"])) == (home, away)
+    ):
+        if (season is None or int(direct["season"]) == int(season)) and (
+            week is None or int(direct["week"]) == int(week)
+        ):
+            return str(direct["game_id"])
+    if season is None or week is None or not home or not away:
+        return None
+    candidates = database.all(
+        "SELECT game_id, home_team, away_team FROM games WHERE season=? AND week=?",
+        (int(season), int(week)),
+    )
+    matches = [
+        str(g["game_id"]) for g in candidates
+        if (_normalize_team(g["home_team"]), _normalize_team(g["away_team"])) == (home, away)
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def settle_schedule_rows(database: Database, rows) -> dict[str, int]:
+    engine = SettlementEngine(database)
+    settled = skipped = errors = unmatched = 0
     for row in rows:
-        game_id=str(row.get('game_id') or '').strip()
-        home=row.get('home_score'); away=row.get('away_score')
-        if not game_id or home is None or away is None or not _looks_final(row):
-            skipped += 1; continue
-        if database.one('SELECT game_id FROM games WHERE game_id=?',(game_id,)) is None:
-            skipped += 1; continue
-        latest=database.one('SELECT actual_home,actual_away FROM settlements WHERE game_id=? ORDER BY revision DESC LIMIT 1',(game_id,))
-        if latest is not None and int(latest['actual_home'])==int(home) and int(latest['actual_away'])==int(away):
-            skipped += 1; continue
+        home, away = row.get("home_score"), row.get("away_score")
+        if home is None or away is None or not _looks_final(row):
+            skipped += 1
+            continue
+        game_id = _resolve_game_id(database, row)
+        if game_id is None:
+            unmatched += 1
+            continue
+        current = database.one(
+            "SELECT actual_home,actual_away FROM settlements WHERE game_id=? ORDER BY revision DESC LIMIT 1",
+            (game_id,),
+        )
+        if current is not None and (int(current["actual_home"]), int(current["actual_away"])) == (int(home), int(away)):
+            skipped += 1
+            continue
         try:
-            engine.settle_game(game_id,int(home),int(away)); settled += 1
+            engine.settle_game(game_id, int(home), int(away))
+            settled += 1
         except Exception:
             errors += 1
-    return {'settled':settled,'skipped':skipped,'errors':errors}
+    if unmatched:
+        print(f"ODIN_SETTLEMENT_WARNING: {unmatched} final-score game(s) did not match ODIN database IDs")
+    return {"settled": settled, "skipped": skipped, "errors": errors}
+
