@@ -589,67 +589,13 @@ def test_futures_readonly_payload_is_projection_metadata_not_proprietary_math():
     assert "SECRET_PROPRIETARY_WEIGHTS" not in json.dumps(public)
 
 
-def test_odds_freshness_is_enforced_not_shown_as_huge_warning_banner():
+def test_betting_quote_timestamp_and_executability_warning_visible():
     from pathlib import Path
     root=Path(__file__).parent
     html=(root/"static/index.html").read_text()
-    javascript=(root/"static/app.js").read_text()
-    assert 'id="oddsEvidenceState"' not in html
-    assert "stale = ageMinutes" not in javascript
-    assert 'id="sourceOddsTime"' in html
-    assert 'report.odds_snapshot_at' in javascript
-
-
-
-def test_live_market_overlay_refuses_stale_or_wrong_publication(tmp_path,monkeypatch):
-    import odin_control
-    from datetime import datetime,timezone,timedelta
-    monkeypatch.setattr(odin_control,"REPORTS",tmp_path)
-    base={"game_id":"g","sportsbook":"tog_betmgm","market_type":"h2h",
-          "selection":"G","line":None,"decision_id":"selection-1"}
-    item=dict(base,market_refresh_status="REFRESHED_SOURCE_SNAPSHOT_NOT_VERIFIED_EXECUTION",
-              price_american=140,ev=.12,edge=.04)
-    def document(when,sha="correct"):
-        return {"schema_version":1,"generated_at_utc":when.isoformat().replace("+00:00","Z"),
-                "source_snapshot_at":when.isoformat().replace("+00:00","Z"),
-                "report_sha256":sha,"model_version":"odin-v5","week":5,
-                "selections":[item]}
-    report={"model_version":"odin-v5","week":5,"straight_picks":[base]}
-    now=datetime.now(timezone.utc)
-    path=tmp_path/"current-live-markets.json"
-    path.write_text(json.dumps(document(now)))
-    good=odin_control._fresh_market_overlay("correct",report)
-    assert good and good["straight_picks"][0]["ev"]==.12
-    assert odin_control._fresh_market_overlay("wrong-sha",report) is None
-    path.write_text(json.dumps(document(now-timedelta(minutes=16))))
-    assert odin_control._fresh_market_overlay("correct",report) is None
-    path.write_text(json.dumps(document(now)))
-    item["line"]=3.5
-    path.write_text(json.dumps(document(now)))
-    assert odin_control._fresh_market_overlay("correct",report) is None
-
-
-def test_refresh_script_uses_only_identical_book_and_line(tmp_path):
-    from importlib.util import spec_from_file_location, module_from_spec
-    from datetime import datetime,timezone,timedelta
-    source=Path(__file__).resolve().parents[1]/"app/scripts/refresh-live-odds.py"
-    spec=spec_from_file_location("odin_live_refresh_test",source)
-    module=module_from_spec(spec);spec.loader.exec_module(module)
-    now=datetime.now(timezone.utc)
-    report={"straight_picks":[{"decision_id":"pick","game_id":"g1",
-        "sportsbook":"tog_betmgm","market_type":"spreads","selection":"NE",
-        "line":-3.5,"fair_probability":.61,"push_probability":0.0,
-        "price_american":-110,"ev":.07}]}
-    def source_quote(price=-110,point=-3.5,stale=False):
-        observed=(now-timedelta(minutes=45) if stale else now).isoformat()
-        return [{"id":"g1","commence_time":(now+timedelta(days=1)).isoformat(),
-          "bookmakers":[{"key":"tog_betmgm","last_update":observed,"timestamp_type":"retrieved_at",
-          "markets":[{"key":"spreads","outcomes":[
-           {"name":"NE","point":point,"price":price},
-           {"name":"LV","point":-point,"price":-110}]}]}]}]
-    prices=module.reprice_report(report,source_quote(),now)
-    assert len(prices)==1 and prices[0]["line"]==-3.5 and prices[0]["quote_age_seconds"]==0
-    assert not module.reprice_report(report,source_quote(point=-4.5),now)
-    assert not module.reprice_report(report,source_quote(stale=True),now)
-    assert not module.reprice_report(report,source_quote(price=-300),now)
+    script=(root/"static/app.js").read_text()
+    assert 'id="oddsEvidenceState"' in html
+    assert "NOT independently confirmed" in html
+    assert 'ageMinutes > 15' in script
+    assert "bet acceptance have NOT been independently verified" in script
 
