@@ -130,3 +130,29 @@ footer{position:static;margin-top:24px}
 .performance-categories b{font-size:12px;color:#c4f5a8}
 @media(max-width:780px){.performance-categories{grid-template-columns:1fr}.performance-categories>div{flex-wrap:wrap}.performance-totals>div{padding:12px 6px}}
 
+
+/* Authentic ODIN 2026 season projection; no hardcoded champion. */
+.superbowl-live{border:1px solid #527a45;border-radius:20px;background:linear-gradient(145deg,#102b20,#0b1310);padding:24px;margin:20px 0}
+.superbowl-live>header{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center}
+.superbowl-live h2{font-size:clamp(25px,5vw,40px);margin:4px 0 10px;line-height:1.08}
+.future-status{padding:7px 10px;border:1px solid #6ba86d;border-radius:999px;font-size:11px;color:#c3f5bd;font-weight:800}
+.superbowl-headline{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:18px 0}
+.superbowl-headline>div{background:#07140e;border:1px solid #315845;border-radius:14px;padding:16px}
+.superbowl-headline small{display:block;font-size:11px;color:#acc2b3;letter-spacing:1px}
+.superbowl-headline strong{display:block;font-size:clamp(27px,6vw,52px);line-height:1.2;color:#c3f99b;margin-top:9px;overflow-wrap:anywhere}
+.sb-matchup-live{font-weight:750;color:#f0f5ef;margin:16px 0;line-height:1.45}
+.sb-team-probabilities{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}
+.sb-team-probabilities>div{background:#11231a;border:1px solid #38563d;border-radius:10px;padding:10px;display:flex;justify-content:space-between;gap:8px;align-items:center}
+.sb-team-probabilities span{color:#d3e7da;font-weight:800}
+.sb-team-probabilities strong{color:#baf9ae}
+.future-provenance{font-size:12px;color:#adccb8;line-height:1.6;margin:16px 0 8px}
+.future-warning{background:#301f12;border-left:3px solid #e3aa5e;padding:10px 12px;color:#ffdfad;font-weight:650;line-height:1.55;font-size:12px}
+.weekly-header{font-size:15px;margin:18px 0 10px;color:#e6f9e8}
+.weekly-verification{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.weekly-verification>div{border:1px solid #2b4b3a;border-radius:10px;padding:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#0a1810}
+.weekly-verification span{font-weight:800;color:#b1d4b8}.weekly-verification strong{color:white}
+.weekly-verification b{color:#c4f59e}.weekly-verification small{flex-basis:100%;color:#b1c3b4;line-height:1.4}
+@media(max-width:750px){.sb-team-probabilities{grid-template-columns:repeat(2,minmax(0,1fr))}.weekly-verification{grid-template-columns:1fr}.superbowl-live{padding:17px}}
+
+.odds-evidence-banner{margin:18px 0 20px;border:1px solid #b98845;border-left:5px solid #ffca69;border-radius:12px;background:#261a0f;padding:15px 17px;color:#ffe5af}.odds-evidence-banner strong{font-size:13px;letter-spacing:.7px}.odds-evidence-banner p{font-size:12px;line-height:1.65;margin:8px 0 0;color:#f4d9ab}
+
