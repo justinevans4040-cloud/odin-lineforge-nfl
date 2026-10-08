@@ -17,7 +17,7 @@ def _database(tmp_path):
     con.executescript(
         """
         CREATE TABLE games(game_id TEXT, home_team TEXT, away_team TEXT);
-        CREATE TABLE core_forecasts(forecast_id TEXT, game_id TEXT, created_at TEXT, simulation_json TEXT);
+        CREATE TABLE core_forecasts(forecast_id TEXT, game_id TEXT, created_at TEXT, simulation_json TEXT, model_version TEXT);
         CREATE TABLE market_quotes(
             quote_id TEXT, game_id TEXT, market_type TEXT, selection TEXT, line REAL
         );
@@ -37,7 +37,7 @@ def _database(tmp_path):
     for game, home, away in (("g1", "H1", "A1"), ("g2", "H2", "A2")):
         forecast = f"f-{game}"
         con.execute("INSERT INTO games VALUES(?,?,?)", (game, home, away))
-        con.execute("INSERT INTO core_forecasts VALUES(?,?,?,?)", (forecast, game, "2026-09-08T00:00:00Z", simulation))
+        con.execute("INSERT INTO core_forecasts VALUES(?,?,?,?,?)", (forecast, game, "2026-09-08T00:00:00Z", simulation, "engine-test-v1"))
     rows = (
         ("d1", "f-g1", "q1", 0.5, "g1", "h2h", "H1", None),
         ("d2", "f-g1", "q2", 0.5, "g1", "totals", "Over", 45.0),
@@ -114,3 +114,36 @@ def test_published_parlay_works_without_database_sidecar_write_access(tmp_path):
     assert quote["valid"] is True
     assert not path.with_name(f"{path.name}-shm").exists()
     assert not path.with_name(f"{path.name}-wal").exists()
+
+
+def test_parlay_winner_is_pinned_to_the_exact_published_engine_version(tmp_path):
+    path=_database(tmp_path)
+    con=sqlite3.connect(path)
+    sim=json.dumps({
+        "home_win_probability":0.9,"push_probability":0.0,
+        "margin_samples":[7,7,7,7],"total_samples":[45,45,45,45]
+    })
+    con.execute(
+        "INSERT INTO core_forecasts VALUES(?,?,?,?,?)",
+        ("f-g1-new","g1","2026-09-09T00:00:00Z",sim,"engine-test-v2")
+    )
+    con.commit();con.close()
+    picks={
+      "model:g1:winner":{"game_id":"g1","selection":"H1","line":None,"odin_probability":0.5},
+      "model:g2:winner":{"game_id":"g2","selection":"H2","line":None,"odin_probability":0.5},
+    }
+    quote=quote_published_parlay(
+        path,["model:g1:winner","model:g2:winner"],
+        report_model_version="engine-test-v1",
+        published_at="2026-09-08T01:00:00Z",
+        published_picks=picks,
+    )
+    assert quote["joint_probability"]==pytest.approx(0.25)
+    with pytest.raises(ValueError):
+        quote_published_parlay(
+            path,["model:g1:winner","model:g2:winner"],
+            report_model_version="engine-test-v2",
+            published_at="2026-09-08T01:00:00Z",
+            published_picks=picks,
+        )
+
