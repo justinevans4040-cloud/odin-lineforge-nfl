@@ -14,6 +14,7 @@ from .market import MarketDecision
 from .parlays import ParlayTicket
 from .publish_guard import parlay_publishable
 from .custom_parlay import fair_american
+from .betting_optimizer import calibrate
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,7 @@ def build_weekly_report(
     season_type: str | None = None,
     odds_snapshot_at: str | None = None,
     model_only: bool = False,
+    betting_policy: Mapping[str, object] | None = None,
 ) -> WeeklyReport:
     now_utc = datetime.now(timezone.utc)
     now_local = now_utc.astimezone(ZoneInfo('America/Los_Angeles')) if ZoneInfo else now_utc
@@ -151,6 +153,7 @@ def build_weekly_report(
         })
 
     model_picks.sort(key=lambda row:(-float(row['win_probability']),str(row['game_id'])))
+    betting_policy = betting_policy or {}
     parlay_data = {}
     for n in range(2,7):
         lines += ['', f'ODIN {n}-LEG PICK']
@@ -171,9 +174,12 @@ def build_weekly_report(
                 f"ODIN odds {int(pick['odin_odds']):+d}"
             )
         joint_push = max(0.0, no_loss - joint)
-        odin_odds = fair_american(joint, joint_push)
+        policy = betting_policy.get(f'parlay_{n}')
+        calibrated = (calibrate(joint,policy['log_odds_offset']) if policy else joint)
+        odin_odds = fair_american(calibrated, joint_push)
         lines.append(
-            f'  ODIN probability {joint:.2%} | ODIN odds {odin_odds:+d}'
+            f'  ODIN probability {joint:.2%} | '
+            f'validated calibrated probability {calibrated:.2%} | ODIN odds {odin_odds:+d}'
         )
         parlay_data[str(n)] = {
             'legs':[
@@ -186,6 +192,7 @@ def build_weekly_report(
                 for pick in selected
             ],
             'odin_probability':joint,
+            'calibrated_probability':calibrated,
             'push_probability':joint_push,
             'odin_odds':odin_odds,
         }
@@ -228,6 +235,18 @@ def build_weekly_report(
             } for d in straight
         ],
         'avoid_game_ids':avoid,
+        'betting_policy_categories':sorted(betting_policy),
+        'market_parlay_candidates':{
+            str(n):{
+                'legs':[{'game_id':leg.game_id,'market_type':leg.market_type,
+                         'selection':leg.selection,'line':leg.line,
+                         'sportsbook':leg.sportsbook} for leg in ticket.legs],
+                'model_joint_probability':ticket.joint_probability,
+                'executable_combined_book_price_verified':False,
+                'classification':'RESEARCH_ONLY_NOT_AN_EXECUTABLE_BOOK_PRICE',
+            } for n,ticket in parlays.items()
+        },
         'parlays':parlay_data,
     }
     return WeeklyReport(week,'\n'.join(lines),data)
+
