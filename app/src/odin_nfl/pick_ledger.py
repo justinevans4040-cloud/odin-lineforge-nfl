@@ -110,13 +110,35 @@ class PublishedPickLedger:
         return added
 
     def grade(self):
-        counted = {"WIN": 0, "LOSS": 0, "PUSH": 0, "PENDING": 0, "EXCLUDED_LATE": 0}
+        counted = {"WIN": 0, "LOSS": 0, "PUSH": 0, "PENDING": 0,
+                   "EXCLUDED_LATE": 0, "EXCLUDED_INVALID_PROVENANCE": 0}
         for row in self.db.all("SELECT * FROM published_predictions"):
             p = json.loads(row["selection_json"])
             late = as_utc(row["report_generated_at"]) >= as_utc(row["kickoff_at"])
-            if late:
+            # Fundamental chronology: the model referenced in a publication
+            # must actually have existed when that publication was generated.
+            # In particular ODIN's July 28 Week 1 report falsely references
+            # the adaptive model first created on September 15, 2026.
+            model=str(row["model_version"])
+            version=model.split("+",1)[1] if "+" in model else None
+            model_in_future=False
+            if version is not None and version.startswith('adaptive-factors-'):
+                known=self.db.one(
+                    "SELECT created_at FROM model_versions WHERE version=?", (version,)
+                )
+                model_in_future=(known is None or as_utc(str(known["created_at"])) >
+                                 as_utc(row["report_generated_at"]))
+            if model_in_future:
+                # Preserve compatibility with existing persisted CHECK enum:
+                # store the excluded grade, annotate reason precisely, and
+                # count it in its OWN provenance-failure category (not late).
                 result = "EXCLUDED_LATE"
+                reason = "EXCLUDED_INVALID_PROVENANCE"
+            elif late:
+                result = "EXCLUDED_LATE"
+                reason = "EXCLUDED_LATE"
             else:
+                reason = None
                 grades = [score(self.db, leg) for leg in (p.get("legs") or [p])]
                 # A parlay is irreversibly lost once ANY leg loses; an
                 # outstanding leg must not hide a known losing selection.
@@ -137,9 +159,12 @@ class PublishedPickLedger:
                     VALUES(?,?,?,?,?) ON CONFLICT(pick_id) DO UPDATE SET
                     grade=excluded.grade,graded_at=excluded.graded_at,
                     unit_profit=excluded.unit_profit,details_json=excluded.details_json""",
-                    (row["pick_id"], result, stamp(), profit, canon({"selection": p, "pregame": not late})),
+                    (row["pick_id"], result, stamp(), profit,
+                     canon({"selection": p, "pregame": not late and not model_in_future,
+                            "exclusion_reason": reason,
+                            "model_existed_at_publication": not model_in_future})),
                 )
-            counted[result] += 1
+            counted[reason or result] += 1
         return counted
 
     def summary(self):
@@ -161,6 +186,48 @@ class PublishedPickLedger:
             FROM ranked WHERE rn=1 GROUP BY category ORDER BY category"""
         )
         return [dict(x) for x in rows]
+
+    def weekly_summary(self):
+        """Latest distinct published positions, by week, with provenance exclusions."""
+        rows = self.db.all(
+            """WITH ranked AS (
+              SELECT p.season,p.week,g.grade,g.details_json,
+               ROW_NUMBER() OVER (
+                 PARTITION BY p.season,p.week,p.game_id,p.category,
+                  json_extract(p.selection_json,'$.selection'),
+                  COALESCE(CAST(json_extract(p.selection_json,'$.line') AS TEXT),'NO_LINE'),
+                  COALESCE(json_extract(p.selection_json,'$.legs'),'NO_LEGS')
+                 ORDER BY p.report_generated_at DESC,p.pick_id DESC
+               ) AS rn
+              FROM published_predictions p
+              JOIN prediction_grades g ON g.pick_id=p.pick_id
+              WHERE p.season=2026 AND p.week BETWEEN 1 AND 18
+            )
+            SELECT season,week,grade,details_json FROM ranked WHERE rn=1
+            ORDER BY season,week"""
+        )
+        scores={}
+        for row in rows:
+            key=int(row["week"])
+            item=scores.setdefault(key,{
+                "season":int(row["season"]),"week":key,
+                "wins":0,"losses":0,"pushes":0,
+                "pending":0,"excluded_late":0,"excluded_invalid_provenance":0,
+            })
+            grade=str(row["grade"])
+            if grade == "WIN":item["wins"]+=1
+            elif grade == "LOSS":item["losses"]+=1
+            elif grade == "PUSH":item["pushes"]+=1
+            elif grade == "PENDING":item["pending"]+=1
+            else:
+                reason=json.loads(row["details_json"]).get("exclusion_reason")
+                if reason=="EXCLUDED_INVALID_PROVENANCE":
+                    item["excluded_invalid_provenance"]+=1
+                else:item["excluded_late"]+=1
+        for item in scores.values():
+            denominator=item["wins"]+item["losses"]
+            item["win_percentage"]=round(100*item["wins"]/denominator,2) if denominator else None
+        return list(scores.values())
 
     def run(self):
         new = self.ingest()
