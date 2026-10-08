@@ -184,3 +184,19 @@ def test_existing_model_requires_forward_results(tmp_path):
     old = {'version':'adaptive-no-live-games', 'created_at':'2026-10-07T00:00:00Z'}
     assert AdaptiveFactorTrainer(db)._prospective_games_since_incumbent(old) == 0
 
+
+def test_feed_cannot_hide_games_by_omitting_week_metadata(tmp_path):
+    import pytest
+    from odin_nfl.health import verify_completed_game_coverage
+    db, reports=initialize(tmp_path)
+    with db.transaction() as con:
+        for gid in ("2026_04_ATL_NO","2026_04_DET_CAR"):
+            con.execute("INSERT INTO game_metadata(game_id,season_type) VALUES(?,'REG')",(gid,))
+    row={"game_id":"2026_4_ATL_NO","season":2026,"week":4,
+         "home_team":"NO","away_team":"ATL","home_score":24,"away_score":23,
+         "status":"STATUS_FINAL"}
+    p=tmp_path/"score.json"
+    p.write_text(json.dumps({"season":2026,"weeks":[3],"games":[row]}))
+    with pytest.raises(RuntimeError,match="missing from finals feed"):
+        verify_completed_game_coverage(db,p)
+
