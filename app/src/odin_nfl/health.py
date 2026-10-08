@@ -93,6 +93,8 @@ def verify_completed_game_coverage(db: Database, scores_path) -> dict[str, int]:
     import json
     from pathlib import Path
     from .settlement import _resolve_game_id
+    from .temporal import as_utc
+    from datetime import datetime,timezone,timedelta
 
     scores_path = Path(scores_path)
     if not scores_path.exists():
@@ -104,8 +106,11 @@ def verify_completed_game_coverage(db: Database, scores_path) -> dict[str, int]:
         and x.get("home_score") is not None and x.get("away_score") is not None
     ]
     unresolved = []
+    observed_game_ids = set()
     for row in finals:
         game_id = _resolve_game_id(db, row)
+        if game_id:
+            observed_game_ids.add(game_id)
         settled = db.one(
             "SELECT actual_home,actual_away FROM settlements WHERE game_id=? ORDER BY revision DESC LIMIT 1",
             (game_id,)
@@ -114,11 +119,38 @@ def verify_completed_game_coverage(db: Database, scores_path) -> dict[str, int]:
             int(settled["actual_home"]), int(settled["actual_away"])
         ) != (int(row["home_score"]), int(row["away_score"])):
             unresolved.append(row.get("game_id"))
+
+    seasons = {int(row["season"]) for row in finals if row.get("season") is not None}
+    if payload.get("season") is not None:
+        seasons.add(int(payload["season"]))
+    now = datetime.now(timezone.utc)
+    scheduled_missing = []
+    for season in sorted(seasons):
+        active_weeks = {int(w) for w in payload.get("weeks", [])} if payload.get("weeks") else None
+        for game in db.all(
+            "SELECT g.game_id,g.week,g.commence_time FROM games g "
+            "JOIN game_metadata gm ON gm.game_id=g.game_id "
+            "WHERE g.season=? AND gm.season_type='REG'",
+            (season,)
+        ):
+            if active_weeks is not None and int(game["week"]) not in active_weeks:
+                continue
+            try:
+                complete = as_utc(str(game["commence_time"]), kickoff=True) + timedelta(hours=6) < now
+            except (ValueError, TypeError):
+                complete = True
+            if complete and str(game["game_id"]) not in observed_game_ids:
+                scheduled_missing.append(str(game["game_id"]))
+    if scheduled_missing:
+        raise RuntimeError(
+            "completed scheduled REG games missing from finals feed: " +
+            ",".join(scheduled_missing[:6])
+        )
     if unresolved:
         raise RuntimeError(
             "learning settlement coverage failure: "
             + str(len(unresolved)) + " unmatched/unsettled final game(s), examples="
             + ",".join(str(x) for x in unresolved[:6])
         )
-    return {"final_scores_checked": len(finals), "unsettled_finals": 0}
+    return {"final_scores_checked": len(finals), "unsettled_finals": 0, "scheduled_finals_missing": 0}
 

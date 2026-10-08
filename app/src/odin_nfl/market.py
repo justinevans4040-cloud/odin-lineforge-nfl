@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from collections import defaultdict
 from typing import Iterable
 
@@ -60,6 +60,9 @@ def _group_key(q: MarketQuote) -> tuple[str,str,float | None]:
 
 def _sane_american(price: int, market_type: str) -> bool:
     p = int(price)
+    # American odds between -99 and +99 are not normal executable quotes.
+    if -100 < p < 100:
+        return False
     if market_type in {'spreads', 'totals'}:
         return -300 <= p <= 300
     return -5000 <= p <= 5000
@@ -145,13 +148,20 @@ class MarketEvaluator:
         enforce_pregame=(int(game_cutoff['season']) >= 2026 and
                          (phase is None or str(phase['season_type']).upper()=='REG'))
         kickoff=as_utc(str(game_cutoff['commence_time']),kickoff=True) if enforce_pregame else None
+        forecast_row=self.database.one('SELECT created_at FROM core_forecasts WHERE forecast_id=?',(forecast.forecast_id,))
+        if forecast_row is None:
+            raise RuntimeError('unpersisted forecast cannot be priced')
+        forecast_created=as_utc(str(forecast_row['created_at']))
         quotes = [
             q for q in quotes
             if q.game_id == forecast.game_id
             and _sane_american(q.price_american, q.market_type)
             and _sane_line(q.market_type, q.line)
             and quote_is_executable(q.sportsbook)
-            and (kickoff is None or as_utc(q.observed_at) < kickoff)
+            and (kickoff is None or (
+                kickoff - timedelta(days=14) <= as_utc(q.observed_at) < kickoff
+                and as_utc(q.observed_at) <= forecast_created + timedelta(minutes=10)
+            ))
         ]
         game = self.database.one('SELECT home_team,away_team FROM games WHERE game_id=?',(forecast.game_id,))
         if game is None:

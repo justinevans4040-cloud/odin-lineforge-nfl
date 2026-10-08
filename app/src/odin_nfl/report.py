@@ -156,7 +156,7 @@ def build_weekly_report(
     betting_policy = betting_policy or {}
     parlay_data = {}
     for n in range(2,7):
-        lines += ['', f'ODIN {n}-LEG PICK']
+        lines += ['', f'ODIN {n}-LEG PICK (ILLUSTRATIVE MODEL-ONLY; UNVERIFIED PARLAY ODDS)']
         if len(model_picks) < n:
             lines.append(f'Unavailable: fewer than {n} games modeled.')
             parlay_data[str(n)] = None
@@ -179,7 +179,7 @@ def build_weekly_report(
         odin_odds = fair_american(calibrated, joint_push)
         lines.append(
             f'  ODIN probability {joint:.2%} | '
-            f'validated calibrated probability {calibrated:.2%} | ODIN odds {odin_odds:+d}'
+            f'{('validated calibrated probability ' + format(calibrated, '.2%')) if policy else 'NOT YET CALIBRATED'} | ODIN odds {odin_odds:+d}'
         )
         parlay_data[str(n)] = {
             'legs':[
@@ -192,7 +192,10 @@ def build_weekly_report(
                 for pick in selected
             ],
             'odin_probability':joint,
-            'calibrated_probability':calibrated,
+            'calibrated_probability':calibrated if policy else None,
+            'calibration_status':'VALIDATED' if policy else 'UNVALIDATED',
+            'dependence_method':'unverified_independence_product',
+            'executable_bookmaker_odds_verified':False,
             'push_probability':joint_push,
             'odin_odds':odin_odds,
         }
