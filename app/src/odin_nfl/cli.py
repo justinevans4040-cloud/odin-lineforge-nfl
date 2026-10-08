@@ -23,7 +23,7 @@ from .settlement import settle_schedule_rows
 from .pick_ledger import PublishedPickLedger
 from .betting_optimizer import BettingOptimizer
 from .backfill import HistoricalBacktester
-from .health import assess_runtime_health
+from .health import assess_runtime_health, verify_completed_game_coverage
 from .offline_cache import LocalFootballCache
 from .research_archive import HistoricalResearchLoader
 
@@ -170,9 +170,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if result.games_failed==0 else 1
     if args.command=='grade-and-learn-bets':
         db.migrate()
+        coverage = verify_completed_game_coverage(db, settings.data_dir.parent/'final-scores-live.json')
         audit = PublishedPickLedger(db, settings.data_dir/'reports').run()
         model = BettingOptimizer(db).train()
-        print(json.dumps({'pick_ledger':audit,'betting_calibration':model},sort_keys=True))
+        print(json.dumps({'settlement_coverage':coverage,'pick_ledger':audit,'betting_calibration':model},sort_keys=True))
         return 0
     if args.command=='settle-week':
         db.migrate()
