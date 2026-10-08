@@ -123,18 +123,19 @@ def verify_completed_game_coverage(db: Database, scores_path) -> dict[str, int]:
     seasons = {int(row["season"]) for row in finals if row.get("season") is not None}
     if payload.get("season") is not None:
         seasons.add(int(payload["season"]))
+    if not seasons:
+        raise RuntimeError("final-score payload missing season context")
     now = datetime.now(timezone.utc)
     scheduled_missing = []
     for season in sorted(seasons):
-        active_weeks = {int(w) for w in payload.get("weeks", [])} if payload.get("weeks") else None
+        # The provider's reported weeks can also be truncated.
+        # Infer all completed games from the registered REG schedule instead.
         for game in db.all(
             "SELECT g.game_id,g.week,g.commence_time FROM games g "
             "JOIN game_metadata gm ON gm.game_id=g.game_id "
             "WHERE g.season=? AND gm.season_type='REG'",
             (season,)
         ):
-            if active_weeks is not None and int(game["week"]) not in active_weeks:
-                continue
             try:
                 complete = as_utc(str(game["commence_time"]), kickoff=True) + timedelta(hours=6) < now
             except (ValueError, TypeError):
