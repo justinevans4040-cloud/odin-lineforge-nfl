@@ -192,6 +192,7 @@ def main(argv: list[str] | None = None) -> int:
             'settlement_coverage':coverage,
             'grades':audit['grades'],
             'categories':by_category,
+            'weekly':PublishedPickLedger(db, settings.data_dir/'reports').weekly_summary(),
             'total_wins':total_wins,'total_losses':total_losses,
             'overall_win_percentage':round(100.0*total_wins/sample,2) if sample else None,
             'betting_optimizer_active':bool(
