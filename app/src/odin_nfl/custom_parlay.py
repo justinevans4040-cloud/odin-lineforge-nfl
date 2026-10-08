@@ -122,7 +122,12 @@ def quote_custom_parlay(database_path: Path | str, decision_ids: Sequence[str]) 
     return _quote_rows([by_id[decision_id] for decision_id in ids])
 
 
-def quote_published_parlay(database_path: Path | str, pick_ids: Sequence[str]) -> dict[str, Any]:
+def quote_published_parlay(
+    database_path: Path | str, pick_ids: Sequence[str], *,
+    report_model_version: str | None = None,
+    published_at: str | None = None,
+    published_picks: Mapping[str, Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Combine published winner, spread, and total picks using ODIN simulations."""
     ids = [str(value) for value in pick_ids]
     if not 2 <= len(ids) <= 6:
@@ -146,7 +151,7 @@ def quote_published_parlay(database_path: Path | str, pick_ids: Sequence[str]) -
                 f"""
                 SELECT md.decision_id, md.forecast_id, md.fair_probability,
                        mq.game_id, mq.market_type, mq.selection, mq.line,
-                       g.home_team, g.away_team, cf.simulation_json
+                       g.home_team, g.away_team, cf.simulation_json,cf.model_version
                 FROM market_decisions md
                 JOIN market_quotes mq ON mq.quote_id=md.quote_id
                 JOIN games g ON g.game_id=mq.game_id
@@ -156,30 +161,48 @@ def quote_published_parlay(database_path: Path | str, pick_ids: Sequence[str]) -
                 decision_ids,
             ).fetchall()
             by_id.update({str(row["decision_id"]): row for row in rows})
+            if report_model_version and any(
+                str(row["model_version"]) != report_model_version for row in rows
+            ):
+                raise ValueError("ODIN selection no longer matches the published engine version")
         for pick_id, game_id in model_games.items():
             row = con.execute(
                 """
                 SELECT cf.forecast_id, g.game_id, g.home_team, g.away_team,
-                       cf.simulation_json
+                       cf.simulation_json,cf.model_version
                 FROM games g
                 JOIN core_forecasts cf ON cf.game_id=g.game_id
-                WHERE g.game_id=?
+                WHERE g.game_id=? AND (? IS NULL OR cf.model_version=?)
+                  AND (? IS NULL OR cf.created_at<=?)
                 ORDER BY cf.created_at DESC
                 LIMIT 1
                 """,
-                (game_id,),
+                (game_id,report_model_version,report_model_version,published_at,published_at),
             ).fetchone()
             if row is None:
                 continue
             simulation = json.loads(str(row["simulation_json"]))
             home_probability = float(simulation["home_win_probability"])
             push_probability = float(simulation.get("push_probability") or 0.0)
-            selection = str(row["home_team"]) if home_probability >= 0.5 else str(row["away_team"])
+            publication = (published_picks or {}).get(pick_id)
+            if published_picks is not None and publication is None:
+                raise ValueError("ODIN model winner is not in the published snapshot")
+            selection = (
+                str(publication["selection"])
+                if publication is not None
+                else str(row["home_team"]) if home_probability >= 0.5 else str(row["away_team"])
+            )
+            if selection not in (str(row["home_team"]),str(row["away_team"])):
+                raise ValueError("ODIN model selection is inconsistent with game teams")
             probability = (
                 home_probability
                 if selection == str(row["home_team"])
                 else max(0.0, 1.0 - home_probability - push_probability)
             )
+            if publication is not None:
+                declared = publication.get("odin_probability")
+                if declared is None or abs(probability-float(declared)) > 0.003:
+                    raise ValueError("ODIN stored simulation differs from the published winner probability")
             by_id[pick_id] = {
                 "decision_id": pick_id,
                 "forecast_id": str(row["forecast_id"]),
@@ -196,6 +219,17 @@ def quote_published_parlay(database_path: Path | str, pick_ids: Sequence[str]) -
         con.close()
     if set(by_id) != set(ids):
         raise ValueError("one or more ODIN picks were not found")
+    if published_picks is not None:
+        for pid in ids:
+            expected=published_picks.get(pid)
+            if expected is None:
+                raise ValueError("ODIN selection is not in the published snapshot")
+            row=by_id[pid]
+            if str(row["game_id"]) != str(expected["game_id"]) or str(row["selection"]).lower() != str(expected["selection"]).lower():
+                raise ValueError("ODIN stored pick contradicts published selection")
+            if row["line"] is not None or expected.get("line") is not None:
+                if row["line"] is None or expected.get("line") is None or abs(float(row["line"])-float(expected["line"])) > 1e-8:
+                    raise ValueError("ODIN stored line contradicts the published line")
     return _quote_rows([by_id[pick_id] for pick_id in ids])
 
 
@@ -246,3 +280,4 @@ def quote_model_parlay(database_path: Path | str, game_ids: Sequence[str]) -> di
         "fair_american":fair_american(joint_win, joint_push),
         "dependence_method":"odin_game_prediction_product",
     }
+

@@ -8,6 +8,7 @@ It reads the engine's published report and may ask systemd to start the canonica
 from __future__ import annotations
 
 import json
+import hashlib
 import mimetypes
 import os
 import re
@@ -257,30 +258,41 @@ def _published_singles(report: dict) -> list[dict]:
             "odin_total": item.get("fair_total"),
         })
     for item in (report.get("straight_picks") or []):
-        if not isinstance(item, dict) or item.get("market_type") not in {"spreads", "totals"}:
+        if not isinstance(item, dict) or item.get("market_type") not in {"h2h", "spreads", "totals"}:
             continue
         try:
             probability = float(item["fair_probability"])
             push_probability = float(item.get("push_probability") or 0.0)
-            line = float(item["line"])
         except (KeyError, TypeError, ValueError):
             continue
-        if probability <= max(0.0, 1.0 - probability - push_probability):
-            continue
+        # The engine already selected this bet using expected value.
+        # Do not hide positively priced underdogs just because p < 50%.
         game_id = str(item.get("game_id") or "")
         model = by_game.get(game_id)
         if not model:
             continue
         selection = str(item.get("selection") or "")
         market_type = str(item["market_type"])
-        if market_type == "spreads":
+        raw_line = item.get("line")
+        try:
+            line = float(raw_line) if raw_line is not None else None
+        except (TypeError, ValueError):
+            line = None
+        if market_type == "h2h":
+            label = f"{selection} to win"
+            pick_type = "Moneyline"
+        elif market_type == "spreads":
+            if line is None:
+                continue
             label = f"{selection} {line:+g}"
             pick_type = "Spread"
         else:
+            if line is None:
+                continue
             label = f"{selection.title()} {line:g}"
             pick_type = "Over/Under"
         singles.append({
-            "pick_id": item.get("decision_id"),
+            "pick_id": item.get("decision_id") or f"market:{game_id}:{market_type}:{selection}:{line}",
             "label": label,
             "game_id": game_id,
             "away": model.get("away"),
@@ -296,20 +308,65 @@ def _published_singles(report: dict) -> list[dict]:
             "expected_away_score": model.get("expected_away_score"),
             "odin_home_spread": -float(model.get("expected_margin") or 0.0),
             "odin_total": model.get("fair_total"),
+            # Operator betting fields (brand book only; no internal book ids).
+            "ev": item.get("ev"),
+            "edge": item.get("edge"),
+            "price_american": item.get("price_american"),
+            "book": str(item.get("sportsbook") or "").replace("tog_", "").replace("_", " ").strip(),
         })
     order = {"Moneyline": 0, "Spread": 1, "Over/Under": 2}
     return sorted(singles, key=lambda item: (
+        0 if item.get("ev") is not None else 1,
+        -float(item.get("ev") or 0.0),
         str(item.get("game_id") or ""),
         order.get(str(item.get("pick_type")), 9),
     ))
+
+
+def _active_learning_version() -> str | None:
+    database = ODIN_ROOT / "data" / "odin_nfl.sqlite3"
+    try:
+        # The read-only control sandbox cannot write WAL sidecars.
+        with sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro&immutable=1", uri=True, timeout=1) as con:
+            row = con.execute(
+                "SELECT version FROM model_versions WHERE status='active' "
+                "AND model_type='adaptive_factor' ORDER BY created_at DESC LIMIT 1"
+            ).fetchone()
+            return str(row[0]) if row is not None else None
+    except (sqlite3.Error, OSError):
+        return "UNVERIFIABLE_ENGINE_MODEL"
+
+
+def _published_performance() -> dict:
+    path=REPORTS/"current-performance.json"
+    if not path.is_file():
+        return {}
+    try:
+        data=json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data,dict) or data.get("kind")!="ODIN_ENGINE_VERIFIED_PREGAME_PICK_LEDGER":
+            return {}
+        return {
+            key:data.get(key) for key in (
+                "generated_at_utc","kind","grades","categories",
+                "total_wins","total_losses","overall_win_percentage",
+                "betting_optimizer_active","performance_scope",
+            )
+        }
+    except (ValueError,OSError,json.JSONDecodeError):
+        return {}
 
 
 def snapshot() -> dict:
     path, report = _latest_report()
     stat = path.stat() if path else None
     games = report.get("games") or []
-    singles = _published_singles(report)
-    raw_parlays = report.get("parlays") or {}
+    # Only the published Ichabod engine owns probability, line, and EV math.
+    # Avoid treating a prior model's report as this model's output.
+    current_learning = _active_learning_version()
+    report_learning = report.get("learning_version") if report.get("learning_applied") else None
+    stale_model = bool(report) and current_learning != report_learning
+    singles = [] if stale_model else _published_singles(report)
+    raw_parlays = {} if stale_model else (report.get("parlays") or {})
     if isinstance(raw_parlays, dict):
         parlays = [value for value in raw_parlays.values() if isinstance(value, dict)]
     elif isinstance(raw_parlays, list):
@@ -331,11 +388,17 @@ def snapshot() -> dict:
             "odin_probability":item.get("odin_probability"),
             "push_probability":item.get("push_probability"),
             "odin_odds":item.get("odin_odds"),
+            "calibration_status":item.get("calibration_status","UNVALIDATED"),
+            "dependence_method":item.get("dependence_method","independence_unverified"),
+            "executable_bookmaker_odds_verified":bool(item.get("executable_bookmaker_odds_verified")),
         }
         for item in parlays
     ]
+    report_hash = hashlib.sha256(path.read_bytes()).hexdigest() if path and report else None
+    report_id = report_hash[:12] if report_hash else None
     return {
-        "ok": bool(report),
+        "ok": bool(report) and not stale_model,
+        "stale_model": stale_model,
         "server_time_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "service": _unit_state(),
         "report": {
@@ -344,6 +407,16 @@ def snapshot() -> dict:
             "generated_at_utc": report.get("generated_at_utc"),
             "generated_at_local": report.get("generated_at_local"),
             "model_version": report.get("model_version"),
+            "model_id": hashlib.sha256(str(report.get("model_version") or "").encode()).hexdigest()[:12] if report else None,
+            "report_id": report_id,
+            "source": "Ichabod ? ODIN LINEFORGE ? published engine report",
+            "learning_version": report.get("learning_version"),
+            "core_model_version": report.get("core_model_version"),
+            "learning_applied": report.get("learning_applied"),
+            "betting_calibration": "VALIDATED" if report.get("betting_policy_categories") else "NOT YET CALIBRATED",
+            "odds_snapshot_at": report.get("odds_snapshot_at"),
+            "source_version_match": not stale_model,
+            "performance": _published_performance(),
             "simulations_per_game": report.get("simulations_per_game"),
             "season_type": report.get("season_type"),
             "week": report.get("week"),
@@ -366,15 +439,29 @@ def custom_parlay_snapshot(decision_ids: list[str]) -> dict:
         raise ValueError("Choose 2 through 6 picks.")
     if any(decision_id not in current_ids for decision_id in decision_ids):
         raise ValueError("One or more picks are no longer available. Choose your picks again.")
-    report_version = path.stat().st_mtime_ns if path and path.is_file() else 0
-    cache_key = (str(path or ""),report_version,*sorted(decision_ids))
+    report_version = hashlib.sha256(path.read_bytes()).hexdigest() if path and path.is_file() else None
+    cache_key = (report_version,*sorted(decision_ids))
     with _PARLAY_CACHE_LOCK:
         cached=_PARLAY_CACHE.get(cache_key)
         if cached is not None:
             _PARLAY_CACHE.move_to_end(cache_key)
             return dict(cached)
     try:
-        quote = quote_published_parlay(ODIN_ROOT / "data" / "odin_nfl.sqlite3", decision_ids)
+        options = {}
+        if report.get("model_version") and report.get("generated_at_utc"):
+            selections = {
+                str(item["pick_id"]): item
+                for item in _published_singles(report)
+                if item.get("pick_id")
+            }
+            options = {
+                "report_model_version": str(report["model_version"]),
+                "published_at": str(report["generated_at_utc"]),
+                "published_picks": selections,
+            }
+        quote = quote_published_parlay(
+            ODIN_ROOT / "data" / "odin_nfl.sqlite3", decision_ids, **options
+        )
     except (ValueError,OSError,sqlite3.Error) as exc:
         print(f"ODIN_PARLAY_FAILURE {type(exc).__name__}: {exc}",file=sys.stderr,flush=True)
         raise ValueError("ODIN could not calculate this parlay. Choose a different combination.") from None
@@ -384,6 +471,9 @@ def custom_parlay_snapshot(decision_ids: list[str]) -> dict:
         "odin_probability":quote["joint_probability"],
         "push_probability":quote["push_probability"],
         "odin_odds":quote["fair_american"],
+        "report_id":report_version[:12] if report_version else None,
+        "dependence_method":quote.get("dependence_method"),
+        "price_source":"ODIN_SIMULATION_ESTIMATE_NOT_SPORTSBOOK",
     }
     with _PARLAY_CACHE_LOCK:
         _PARLAY_CACHE[cache_key]=dict(result)
@@ -592,3 +682,4 @@ if __name__ == "__main__":
     os.chdir(STATIC)
     print(f"ODIN NFL Control listening on http://{HOST}:{PORT}", flush=True)
     BoundedThreadingHTTPServer((HOST,PORT),Handler).serve_forever()
+

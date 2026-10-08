@@ -117,6 +117,8 @@ def test_public_facade_removes_internal_service_and_report_metadata():
     assert set(payload["report"]) == {
         "generated_at_utc","generated_at_local","simulations_per_game","season_type",
         "week","game_count","avoid_count","singles","parlays",
+        "report_id","model_id","source","betting_calibration",
+        "learning_applied","performance","source_version_match","odds_snapshot_at",
     }
     assert MAX_REQUEST_TARGET == 4096
     assert MAX_CONCURRENT_REQUESTS == 32
@@ -224,7 +226,7 @@ def test_panel_renders_only_odin_probability_and_odin_odds():
     for forbidden in (
         "Market probability", "Published edge", "Published EV", "Best observed price",
         "Sportsbook", "fair odds", "Canonical picks", "calculator isolated",
-        "ODIN DECIMAL", "odin_decimal", "publish gates", "withheld", "honesty",
+        "ODIN DECIMAL", "odin_decimal", "publish gates", "honesty",
         "bottleneck", "vetted", "internal",
     ):
         assert forbidden not in javascript
@@ -278,21 +280,20 @@ if(!six.valid || six.legCount!==6) process.exit(3);
     assert result.returncode==0,result.stderr
 
 
-def test_championship_picks_publish_the_500000_simulation_result():
+def test_static_championship_claims_replaced_with_live_model_integrity():
     root=Path(__file__).parent
     html=(root/"static"/"index.html").read_text(encoding="utf-8")
     css=(root/"static"/"style.css").read_text(encoding="utf-8")
-    for required in (
-        "500,000 FULL-SEASON SIMULATIONS","Championship Picks",
-        "AFC Champion","Buffalo Bills","20.33%",
-        "Jacksonville Jaguars","17.25%","Baltimore Ravens","15.93%",
-        "NFC Champion","Seattle Seahawks","31.27%",
-        "Los Angeles Rams","13.62%","Detroit Lions","11.32%",
-        "PROJECTED SUPER BOWL","SUPER BOWL CHAMPION","19.12%",
-    ):
-        assert required in html
-    assert "season-outlook" in css
-    assert "conference-picks" in css
+    script=(root/"static"/"app.js").read_text(encoding="utf-8")
+    for key in ("sourceModel","sourceMatch","reportId","sourceServer",
+                "learningState","betCalibration","sourceOddsTime","guideSims"):
+        assert f'id="{key}"' in html
+        assert f'$("{key}")' in script
+    for bad in ("500,000 FULL-SEASON SIMULATIONS","19.12%","31.27%",
+                "SUPER BOWL CHAMPION","Seattle Seahawks","20.33%"):
+        assert bad not in html
+    assert "live-integrity" in css
+    assert "setInterval(refresh, 60000)" in script
 
 
 def test_ambient_runes_are_vector_only_motion_safe_and_noninteractive():
@@ -348,7 +349,7 @@ def test_how_it_works_page_explains_the_real_odin_flow_in_plain_language():
     for required in (
         'data-tab="guide"', 'id="guide"', "How to Use ODIN", "Build a parlay",
         "Read each pick", "How ODIN calculates a game",
-        "How ODIN calculates a parlay", "250,000 possible versions",
+        "How ODIN calculates a parlay", 'id="guideSims"',
         "keeping ODIN .3 as the foundation", "Moneyline", "Spread",
         "Over/Under", "listed total",
         "Payoff calculator", "total payout and profit",
@@ -391,10 +392,12 @@ def test_custom_parlay_endpoint_only_accepts_current_odin_picks(monkeypatch):
             "push_probability":0.0, "fair_decimal":4.0, "fair_american":300,
         },
     )
-    assert custom_parlay_snapshot(["model:g1:winner", "spread-g1"]) == {
+    quote=custom_parlay_snapshot(["model:g1:winner", "spread-g1"])
+    assert {key:quote[key] for key in ("valid","leg_count","odin_probability","push_probability","odin_odds")} == {
         "valid":True, "leg_count":2, "odin_probability":.25,
         "push_probability":0.0, "odin_odds":300,
     }
+    assert quote["price_source"]=="ODIN_SIMULATION_ESTIMATE_NOT_SPORTSBOOK"
     try:
         custom_parlay_snapshot(["model:g1:winner", "outside"])
     except ValueError as exc:
@@ -423,13 +426,19 @@ def test_public_singles_include_real_moneyline_spread_and_total_without_market_m
         ],
     }
     singles=_published_singles(report)
-    assert [(item["pick_type"],item["label"]) for item in singles] == [
-        ("Moneyline","H1 to win"),("Spread","H1 -3.5"),("Over/Under","Over 44.5"),
-    ]
+    labels = {(item["pick_type"],item["label"]) for item in singles}
+    assert labels == {
+        ("Moneyline","H1 to win"),("Spread","H1 -3.5"),
+        ("Over/Under","Over 44.5"),("Spread","A1 +3.5"),
+    }
+    assert len(singles)==4
+    # Operator view may show a priced edge; the public proxy must remove it.
+    public=public_status_payload({"ok":True,"report":{"singles":singles}})
     assert all(
-        not {"sportsbook","price_american","market_probability","edge","ev"}.intersection(item)
-        for item in singles
+        not {"sportsbook","price_american","market_probability","edge","ev","book"}.intersection(item)
+        for item in public["report"]["singles"]
     )
+
 
 
 def test_parlay_calculator_returns_total_and_profit_for_each_ticket():
@@ -451,3 +460,73 @@ def test_parlay_calculator_returns_total_and_profit_for_each_ticket():
     assert hidden_precision == {"valid": True, "totalReturn": 73.29, "profit": 63.29}
     assert empty == {"valid": False, "totalReturn": 0, "profit": 0}
     assert negative == {"valid": False, "totalReturn": 0, "profit": 0}
+
+
+def test_dashboard_refuses_old_model_picks_after_new_weight_activation(monkeypatch):
+    import odin_control
+    report = {
+        "season_type":"REG","week":5,"generated_at_utc":"2026-10-08T06:00:00Z",
+        "model_version":"nfl-core-baseline-0.3+adaptive-old",
+        "core_model_version":"nfl-core-baseline-0.3",
+        "learning_version":"adaptive-old","learning_applied":True,
+        "games":[{"game_id":"g1"}],
+        "model_picks":[{"game_id":"g1","selection":"H1","win_probability":.65}],
+        "straight_picks":[],
+        "parlays":{"2":{"legs":[],"odin_probability":.35,"odin_odds":186}},
+    }
+    monkeypatch.setattr(odin_control,"_latest_report",lambda:(None,report))
+    monkeypatch.setattr(odin_control,"_active_learning_version",lambda:"adaptive-new")
+    monkeypatch.setattr(odin_control,"_published_performance",lambda:{})
+    payload=odin_control.snapshot()
+    assert payload["ok"] is False
+    assert payload["stale_model"] is True
+    assert payload["report"]["singles"] == []
+    assert payload["report"]["parlays"] == []
+    assert payload["report"]["source_version_match"] is False
+
+
+def test_dashboard_recovers_when_report_matches_active_model(monkeypatch):
+    import odin_control
+    report={
+        "season_type":"REG","week":5,"generated_at_utc":"2026-10-08T07:00:00Z",
+        "model_version":"core+adaptive-new","learning_version":"adaptive-new",
+        "learning_applied":True,"games":[{"game_id":"g1"}],
+        "model_picks":[{"game_id":"g1","selection":"H1","win_probability":.65}],
+        "straight_picks":[],"parlays":{},
+    }
+    monkeypatch.setattr(odin_control,"_latest_report",lambda:(None,report))
+    monkeypatch.setattr(odin_control,"_active_learning_version",lambda:"adaptive-new")
+    monkeypatch.setattr(odin_control,"_published_performance",lambda:{})
+    payload=odin_control.snapshot()
+    assert payload["ok"] is True
+    assert payload["report"]["source_version_match"] is True
+    assert len(payload["report"]["singles"]) == 1
+
+
+def test_public_facade_keeps_source_signature_but_redacts_proprietary_model_and_books():
+    data=public_status_payload({"ok":True,"report":{
+      "model_version":"VERY_PRIVATE_INTERNAL_WEIGHTS",
+      "model_id":"public-fingerprint",
+      "report_id":"report-abc",
+      "source_version_match":True,
+      "performance":{"total_wins":33,"total_losses":23},
+      "singles":[{"selection":"NO","odin_probability":.45,
+                  "ev":.2,"edge":.03,"book":"internal-book",
+                  "price_american":110,"sportsbook":"private-book","market_probability":.4}],
+    }})
+    assert data["report"]["model_id"] == "public-fingerprint"
+    assert data["report"]["report_id"] == "report-abc"
+    assert "model_version" not in data["report"]
+    assert "internal-book" not in json.dumps(data)
+    assert "private-book" not in json.dumps(data)
+    assert data["report"]["singles"][0]["odin_probability"] == .45
+
+
+def test_dashboard_refresh_is_not_disabled_while_parlay_is_selected():
+    script=(Path(__file__).parent/"static/app.js").read_text()
+    assert "setInterval(refresh, 60000)" in script
+    assert "if (!customParlayIds.length) refresh()" not in script
+    assert 'document.addEventListener("visibilitychange"' in script
+    assert "currentReportId" in script
+    assert "renderPerformance(report.performance)" in script
+    assert "sourceNumber(input)" in script

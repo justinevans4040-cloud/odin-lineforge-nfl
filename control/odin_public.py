@@ -45,31 +45,49 @@ PUBLIC_PARLAY_ERRORS = frozenset({
 })
 
 
+PUBLIC_SINGLE_DROP = frozenset({"ev", "edge", "price_american", "book", "sportsbook", "market_probability"})
+
+
 def public_status_payload(payload: dict) -> dict:
     service = payload.get("service") if isinstance(payload.get("service"), dict) else {}
     report = payload.get("report") if isinstance(payload.get("report"), dict) else {}
+    singles = []
+    for item in report.get("singles") or []:
+        if not isinstance(item, dict):
+            continue
+        singles.append({k: v for k, v in item.items() if k not in PUBLIC_SINGLE_DROP})
+    clean_report = {
+        key: report.get(key)
+        for key in (
+            "generated_at_utc",
+            "generated_at_local",
+            "simulations_per_game",
+            "season_type",
+            "week",
+            "game_count",
+            "avoid_count",
+            "parlays",
+            "report_id",
+            "model_id",
+            "source",
+            "betting_calibration",
+            "learning_applied",
+            "performance",
+            "source_version_match",
+            "odds_snapshot_at",
+        )
+    }
+    clean_report["singles"] = singles
     return {
         "ok": bool(payload.get("ok")),
+        "stale_model": bool(payload.get("stale_model")),
         "server_time_utc": payload.get("server_time_utc"),
         "service": {
             "active": bool(service.get("active")),
             "state": "running" if service.get("active") else "ready",
             "result": "success" if service.get("result") == "success" else "unknown",
         },
-        "report": {
-            key: report.get(key)
-            for key in (
-                "generated_at_utc",
-                "generated_at_local",
-                "simulations_per_game",
-                "season_type",
-                "week",
-                "game_count",
-                "avoid_count",
-                "singles",
-                "parlays",
-            )
-        },
+        "report": clean_report,
     }
 
 
@@ -279,3 +297,4 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     print(f"ODIN public read-only view listening on http://{HOST}:{PORT}", flush=True)
     BoundedThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
+
