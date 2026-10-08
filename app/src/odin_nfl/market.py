@@ -10,6 +10,8 @@ from typing import Iterable
 from .db import Database
 from .domain import MarketQuote, american_to_decimal, american_to_probability, canonical_json, remove_vig, sha256_json
 from .core import CoreForecast
+from .betting_optimizer import active_parameters, calibrate
+from .temporal import as_utc
 
 
 REFERENCE_ONLY_BOOKS = frozenset({'an_open', 'an_consensus'})
@@ -136,12 +138,20 @@ class MarketEvaluator:
         raise ValueError(f'unsupported market/selection: {quote.market_type}/{quote.selection}')
 
     def evaluate(self, forecast: CoreForecast, quotes: Iterable[MarketQuote]) -> list[MarketDecision]:
+        game_cutoff=self.database.one('SELECT commence_time,season FROM games WHERE game_id=?',(forecast.game_id,))
+        if game_cutoff is None:
+            raise ValueError('game not found')
+        phase=self.database.one('SELECT season_type FROM game_metadata WHERE game_id=?',(forecast.game_id,))
+        enforce_pregame=(int(game_cutoff['season']) >= 2026 and
+                         (phase is None or str(phase['season_type']).upper()=='REG'))
+        kickoff=as_utc(str(game_cutoff['commence_time']),kickoff=True) if enforce_pregame else None
         quotes = [
             q for q in quotes
             if q.game_id == forecast.game_id
             and _sane_american(q.price_american, q.market_type)
             and _sane_line(q.market_type, q.line)
             and quote_is_executable(q.sportsbook)
+            and (kickoff is None or as_utc(q.observed_at) < kickoff)
         ]
         game = self.database.one('SELECT home_team,away_team FROM games WHERE game_id=?',(forecast.game_id,))
         if game is None:
@@ -162,6 +172,7 @@ class MarketEvaluator:
                     no_vig[_quote_id(q)] = p
 
         decisions: list[MarketDecision] = []
+        policy=active_parameters(self.database)
         now = utc_now()
         with self.database.transaction() as con:
             for q in quotes:
@@ -170,6 +181,9 @@ class MarketEvaluator:
                                VALUES(?,?,?,?,?,?,?,?,?)''',
                             (qid,q.game_id,q.market_type,q.selection,q.sportsbook,q.price_american,q.line,q.observed_at,q.source))
                 fair,push = self._fair(forecast,q,str(game['home_team']),str(game['away_team']))
+                if q.market_type in policy:
+                    live_share=max(1e-12,1.0-push)
+                    fair=calibrate(fair/live_share, policy[q.market_type]['log_odds_offset'])*live_share
                 market_p = no_vig.get(qid)
                 edge = fair-market_p if market_p is not None else None
                 decimal = american_to_decimal(q.price_american)
@@ -196,3 +210,4 @@ class MarketEvaluator:
                             (did,forecast.forecast_id,qid,fair,market_p,edge,ev,tier,canonical_json(reasons),now))
                 decisions.append(MarketDecision(did,qid,q.game_id,q.market_type,q.selection,q.sportsbook,q.line,q.price_american,fair,market_p,push,edge,ev,tier,tuple(reasons)))
         return decisions
+
