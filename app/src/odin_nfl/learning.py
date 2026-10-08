@@ -421,6 +421,28 @@ class AdaptiveFactorTrainer(CandidateTrainer):
             }
         return memory
 
+    def _prospective_games_since_incumbent(self, incumbent) -> int:
+        # A challenger cannot displace an incumbent on recycled historical
+        # backtests alone. Require real, after-incumbent live outcomes generated
+        # by the incumbent itself, using actual pregame features.
+        version = f"{BaselineFootballModel.version}+{incumbent['version']}"
+        rows = self.database.all(
+            "SELECT DISTINCT g.game_id,g.season,g.commence_time,cf.created_at,"
+            "fs.observed_at AS feature_observed_at,s.settled_at "
+            "FROM core_forecasts cf JOIN games g ON g.game_id=cf.game_id "
+            "JOIN feature_snapshots fs ON fs.feature_snapshot_id=cf.feature_snapshot_id "
+            "JOIN settlements s ON s.game_id=g.game_id "
+            "WHERE g.season>=2026 AND cf.model_version=? AND s.settled_at>?",
+            (version, str(incumbent["created_at"])),
+        )
+        return len({
+            str(row["game_id"]) for row in rows
+            if is_pregame_forecast(
+                str(row["commence_time"]),str(row["created_at"]),
+                int(row["season"]),str(row["feature_observed_at"])
+            )
+        })
+
     def train_and_activate(
         self,
         *,
@@ -515,6 +537,14 @@ class AdaptiveFactorTrainer(CandidateTrainer):
             adaptive_brier<=baseline_brier+max_brier_degradation and
             (adaptive_margin<baseline_margin-1e-6 or adaptive_total<baseline_total-1e-6)
         )
+        incumbent=self.database.one(
+            "SELECT version,created_at FROM model_versions "
+            "WHERE model_type='adaptive_factor' AND status='active' "
+            "ORDER BY created_at DESC LIMIT 1"
+        )
+        prospective_count=self._prospective_games_since_incumbent(incumbent) if incumbent else None
+        if incumbent is not None and prospective_count < 12:
+            activated=False
 
         mn,mm,ms,mi,mc,_=self._factor_bundle(
             rows,margin_factor_signals,6,'expected_margin',
@@ -546,6 +576,10 @@ class AdaptiveFactorTrainer(CandidateTrainer):
             'adaptive_brier':adaptive_brier,'baseline_brier':baseline_brier,
             'margin_alpha':margin_alpha,'total_alpha':total_alpha,
             'base_anchor':BaselineFootballModel.version,
+            'prospective_gate_required_games':12 if incumbent is not None else 0,
+            'prospective_games_since_incumbent':prospective_count,
+            'prospective_gate_passed':incumbent is None or prospective_count>=12,
+            'validation_provenance':'historical_replay_plus_live_not_guaranteed_prospective',
         }
         with self.database.transaction() as con:
             if activated:
