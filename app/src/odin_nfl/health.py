@@ -86,3 +86,39 @@ def assess_runtime_health(
 
     healthy = all(c.passed for c in checks)
     return HealthAssessment(healthy, tuple(checks))
+
+
+def verify_completed_game_coverage(db: Database, scores_path) -> dict[str, int]:
+    """Fail the daily learning cycle when a reported final was not settled correctly."""
+    import json
+    from pathlib import Path
+    from .settlement import _resolve_game_id
+
+    scores_path = Path(scores_path)
+    if not scores_path.exists():
+        raise RuntimeError(f"missing final-scores file: {scores_path}")
+    payload = json.loads(scores_path.read_text(encoding="utf-8"))
+    finals = [
+        x for x in (payload.get("games") or [])
+        if str(x.get("status") or "").upper() == "STATUS_FINAL"
+        and x.get("home_score") is not None and x.get("away_score") is not None
+    ]
+    unresolved = []
+    for row in finals:
+        game_id = _resolve_game_id(db, row)
+        settled = db.one(
+            "SELECT actual_home,actual_away FROM settlements WHERE game_id=? ORDER BY revision DESC LIMIT 1",
+            (game_id,)
+        ) if game_id else None
+        if settled is None or (
+            int(settled["actual_home"]), int(settled["actual_away"])
+        ) != (int(row["home_score"]), int(row["away_score"])):
+            unresolved.append(row.get("game_id"))
+    if unresolved:
+        raise RuntimeError(
+            "learning settlement coverage failure: "
+            + str(len(unresolved)) + " unmatched/unsettled final game(s), examples="
+            + ",".join(str(x) for x in unresolved[:6])
+        )
+    return {"final_scores_checked": len(finals), "unsettled_finals": 0}
+
