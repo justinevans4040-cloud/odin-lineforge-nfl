@@ -1,0 +1,160 @@
+"""ODIN immutable published-pick evidence and grading."""
+import hashlib
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from .temporal import as_utc
+
+
+def canon(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"))
+
+
+def stamp():
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def score(db, part):
+    game = db.one("SELECT home_team,away_team FROM games WHERE game_id=?", (part["game_id"],))
+    final = db.one("SELECT actual_home,actual_away FROM settlements WHERE game_id=? ORDER BY revision DESC LIMIT 1", (part["game_id"],))
+    if not game or not final:
+        return None
+    h, a = int(final["actual_home"]), int(final["actual_away"])
+    home, away = game["home_team"], game["away_team"]
+    cat, selection, line = part["category"], part["selection"], part.get("line")
+    if cat in ("winner", "h2h"):
+        winner = home if h > a else away if a > h else None
+        return "PUSH" if winner is None else "WIN" if selection == winner else "LOSS"
+    if cat == "spreads":
+        if selection not in (home, away) or line is None:
+            return None
+        val = (h-a if selection == home else a-h) + float(line)
+    elif cat == "totals":
+        if line is None or str(selection).lower() not in ("under", "over"):
+            return None
+        val = (h+a-float(line)) * (1 if str(selection).lower() == "over" else -1)
+    else:
+        return None
+    return "WIN" if val > 0 else "LOSS" if val < 0 else "PUSH"
+
+
+def entries(report):
+    for p in report.get("model_picks", []):
+        yield dict(game_id=p["game_id"], category="winner", selection=p["selection"],
+                   fair_probability=p.get("win_probability"), line=None, price_american=None)
+    for p in report.get("straight_picks", []):
+        if p.get("market_type") in ("h2h", "spreads", "totals"):
+            yield dict(game_id=p["game_id"], category=p["market_type"], selection=p["selection"],
+                       fair_probability=p.get("fair_probability"), line=p.get("line"),
+                       price_american=p.get("price_american"), sportsbook=p.get("sportsbook"))
+    for n, p in (report.get("parlays") or {}).items():
+        if not p or not (2 <= int(n) <= 6):
+            continue
+        legs = []
+        for leg in p.get("legs", []):
+            ident, label = str(leg.get("pick_id", "")), str(leg.get("label", ""))
+            if not (ident.startswith("model:") and ident.endswith(":winner") and label.endswith(" to win")):
+                legs = []
+                break
+            legs.append(dict(game_id=ident[6:-7], category="winner", selection=label[:-7].split()[-1], line=None))
+        if len(legs) == int(n):
+            yield dict(game_id=legs[0]["game_id"], category="parlay_"+str(n), selection="PARLAY",
+                       legs=legs, fair_probability=p.get("odin_probability"), line=None, price_american=None)
+
+
+class PublishedPickLedger:
+    def __init__(self, db, reports_dir):
+        self.db, self.reports_dir = db, Path(reports_dir)
+
+    def ingest(self):
+        paths = sorted(set(self.reports_dir.glob("????-REG-week-*.json")) |
+                       set((self.reports_dir / "history").glob("*.json")))
+        added = 0
+        for path in paths:
+            try:
+                report = json.loads(path.read_text(encoding="utf-8"))
+                season = int(report.get("season") or path.name[:4])
+                week = int(report["week"])
+                generated = str(report["generated_at_utc"])
+                model = str(report.get("model_version", "unknown"))
+                as_utc(generated)
+            except (KeyError, ValueError, TypeError, json.JSONDecodeError):
+                continue
+            if report.get("season_type", "REG") != "REG":
+                continue
+            for entry in entries(report):
+                legs = entry.get("legs") or [entry]
+                games = [self.db.one("SELECT commence_time FROM games WHERE game_id=?", (leg["game_id"],)) for leg in legs]
+                if any(game is None for game in games):
+                    continue
+                try:
+                    kickoff = min(as_utc(game["commence_time"], kickoff=True) for game in games)
+                except ValueError:
+                    continue
+                ident = hashlib.sha256(canon([season, week, generated, model, entry]).encode()).hexdigest()
+                with self.db.transaction() as con:
+                    row = con.execute(
+                        """INSERT OR IGNORE INTO published_predictions
+                        (pick_id,season,week,game_id,category,report_generated_at,kickoff_at,
+                         model_version,selection_json,price_american,fair_probability,source_file,created_at)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (ident, season, week, entry["game_id"], entry["category"], generated,
+                         kickoff.isoformat().replace("+00:00", "Z"), model, canon(entry),
+                         entry.get("price_american"), entry.get("fair_probability"), str(path), stamp()),
+                    )
+                    added += int(row.rowcount > 0)
+        return added
+
+    def grade(self):
+        counted = {"WIN": 0, "LOSS": 0, "PUSH": 0, "PENDING": 0, "EXCLUDED_LATE": 0}
+        for row in self.db.all("SELECT * FROM published_predictions"):
+            p = json.loads(row["selection_json"])
+            late = as_utc(row["report_generated_at"]) >= as_utc(row["kickoff_at"])
+            if late:
+                result = "EXCLUDED_LATE"
+            else:
+                grades = [score(self.db, leg) for leg in (p.get("legs") or [p])]
+                result = ("PENDING" if None in grades else "LOSS" if "LOSS" in grades
+                          else "PUSH" if "PUSH" in grades else "WIN")
+            profit = None
+            odds = row["price_american"]
+            if odds is not None and row["category"] in ("h2h", "spreads", "totals"):
+                if result == "WIN":
+                    profit = (odds / 100 if odds > 0 else 100 / abs(odds))
+                elif result == "LOSS":
+                    profit = -1.0
+                elif result == "PUSH":
+                    profit = 0.0
+            with self.db.transaction() as con:
+                con.execute(
+                    """INSERT INTO prediction_grades(pick_id,grade,graded_at,unit_profit,details_json)
+                    VALUES(?,?,?,?,?) ON CONFLICT(pick_id) DO UPDATE SET
+                    grade=excluded.grade,graded_at=excluded.graded_at,
+                    unit_profit=excluded.unit_profit,details_json=excluded.details_json""",
+                    (row["pick_id"], result, stamp(), profit, canon({"selection": p, "pregame": not late})),
+                )
+            counted[result] += 1
+        return counted
+
+    def summary(self):
+        rows = self.db.all(
+            """WITH ranked AS (
+            SELECT p.category,g.grade,g.unit_profit,ROW_NUMBER() OVER (
+            PARTITION BY p.season,p.week,p.game_id,p.category
+            ORDER BY p.report_generated_at DESC,p.pick_id DESC) AS rn
+            FROM published_predictions p JOIN prediction_grades g ON p.pick_id=g.pick_id
+            WHERE g.grade IN ('WIN','LOSS','PUSH'))
+            SELECT category,
+            SUM(CASE WHEN grade='WIN' THEN 1 ELSE 0 END) wins,
+            SUM(CASE WHEN grade='LOSS' THEN 1 ELSE 0 END) losses,
+            SUM(CASE WHEN grade='PUSH' THEN 1 ELSE 0 END) pushes,
+            SUM(unit_profit) unit_profit
+            FROM ranked WHERE rn=1 GROUP BY category ORDER BY category"""
+        )
+        return [dict(x) for x in rows]
+
+    def run(self):
+        new = self.ingest()
+        counts = self.grade()
+        return {"new": new, "grades": counts, "categories": self.summary()}
+

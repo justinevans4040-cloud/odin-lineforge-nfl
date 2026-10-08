@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import shutil
 import math
 import uuid
 from collections import defaultdict
@@ -15,6 +17,8 @@ from .db import Database
 from .domain import Game, MarketQuote, canonical_json
 from .feature_builder import GameContext, PregameFeatureBuilder, TeamState
 from .learning import ModelRegistry
+from .betting_optimizer import active_parameters
+from .temporal import as_utc
 from .market import MarketDecision, MarketEvaluator
 from .parlays import ParlayForge, ParlayTicket
 from .report import WeeklyReport, build_weekly_report
@@ -100,9 +104,18 @@ def detect_active_week(rows: Any, *, season: int, season_type: str, today: date 
     if not grouped:
         raise RuntimeError(f'no {phase} schedule dates found for {season}')
     ranges=sorted((min(days),max(days),week) for week,days in grouped.items())
+    # Keep a one-day buffer so late finals still resolve, but do not pin the
+    # live slate to a nearly finished week once its final calendar day has
+    # arrived and the next week already exists. Monday leftovers must not
+    # block Week N+1 forecasting while markets have already moved on.
     active=[item for item in ranges if item[0] <= day <= item[1] + timedelta(days=1)]
     if active:
-        return max(active,key=lambda x:x[0])[2]
+        week=max(active,key=lambda x:x[0])[2]
+        cur_max=max(item[1] for item in ranges if item[2]==week)
+        has_next=any(item[2]==week+1 for item in ranges)
+        if has_next and day>=cur_max:
+            return week+1
+        return week
     upcoming=[item for item in ranges if item[0] > day]
     if upcoming:
         return min(upcoming,key=lambda x:x[0])[2]
@@ -377,6 +390,10 @@ class LiveWeekRunner:
         forecasts=[]
         for idx,item in enumerate(schedule,1):
             g=item.game
+            if season_type.upper() == 'REG' and season >= 2026 and as_utc(g.commence_time,kickoff=True) <= datetime.now(timezone.utc):
+                # Historical forecasts remain in the database; never issue a new
+                # supposedly pregame prediction after this game's kickoff.
+                continue
             with self.db.transaction() as con:
                 con.execute('INSERT OR IGNORE INTO games VALUES(?,?,?,?,?,?,?)',(g.game_id,g.week,g.season,g.commence_time,g.home_team,g.away_team,g.venue))
                 con.execute('''INSERT OR REPLACE INTO game_metadata(game_id,season_type,roof,surface,home_rest,away_rest,uncertainty) VALUES(?,?,?,?,?,?,?)''',
@@ -401,6 +418,8 @@ class LiveWeekRunner:
             snap=type(snap).create(g.game_id,snap.observed_at,values,snap.missing,snap.sources)
             f=forecaster.forecast(g,snap,model,simulations=simulations,seed=1000+idx)
             audit.record_forecast(f); forecasts.append((g,f))
+        if not forecasts:
+            raise RuntimeError('no unstarted games remain; prior reports preserved')
         readiness_fn=getattr(self.data,'context_readiness',None)
         if callable(readiness_fn):
             context_health=dict(readiness_fn(schedule) or {})
@@ -437,7 +456,7 @@ class LiveWeekRunner:
                 odds_snapshot_at = datetime.fromtimestamp(odds_path.stat().st_mtime, tz=timezone.utc).isoformat().replace('+00:00', 'Z')
         health=assess_runtime_health(
             self.db,
-            schedule_game_ids=[item.game.game_id for item in schedule],
+            schedule_game_ids=[g.game_id for g,f in forecasts],
             expected_forecasts=len(forecasts),
         )
         if not health.healthy:
@@ -451,12 +470,22 @@ class LiveWeekRunner:
             season_type=season_type,
             odds_snapshot_at=odds_snapshot_at,
             model_only=model_only,
+            betting_policy=active_parameters(self.db),
         )
         if self.reports_dir is not None:
             self.reports_dir.mkdir(parents=True,exist_ok=True)
             stem=f'{season}-{season_type.upper()}-week-{week}'
             txt_path=self.reports_dir/f'{stem}.txt'
             json_path=self.reports_dir/f'{stem}.json'
+            # Keep every prior published version. Never silently rewrite its evidence.
+            history=self.reports_dir/'history'
+            history.mkdir(exist_ok=True)
+            for previous in (txt_path,json_path):
+                if previous.is_file():
+                    digest=hashlib.sha256(previous.read_bytes()).hexdigest()[:20]
+                    archived=history/f'{stem}-{digest}{previous.suffix}'
+                    if not archived.exists():
+                        shutil.copy2(previous,archived)
             txt_temp=txt_path.with_suffix('.txt.tmp')
             json_temp=json_path.with_suffix('.json.tmp')
             txt_temp.write_text(report.text,encoding='utf-8')
@@ -476,3 +505,4 @@ class LiveWeekRunner:
             },indent=2),encoding='utf-8')
             pointer_temp.replace(pointer)
         return LiveWeekResult(tuple(forecasts),tuple(decisions),parlays,report)
+

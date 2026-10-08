@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from .db import Database
+from .temporal import is_pregame_forecast
 from .domain import canonical_json, sha256_json
 from .models import (
     AdaptiveFootballModel,
@@ -76,11 +77,29 @@ class CandidateTrainer:
     def _training_season_filter(self) -> str:
         return "AND COALESCE(gm.season_type, 'REG') != 'PRE'"
 
+    @staticmethod
+    def _pregame_rows(rows):
+        # One forecast per game; never train live 2026 predictions made after kickoff.
+        # Historical replay seasons remain available as separately classified backtests.
+        found = set()
+        for row in rows:
+            game_id = str(row["game_id"])
+            if game_id in found:
+                continue
+            if not is_pregame_forecast(
+                str(row["commence_time"]), str(row["forecast_created_at"]),
+                int(row["game_season"]), str(row["feature_observed_at"])
+            ):
+                continue
+            found.add(game_id)
+            yield row
+
     def _samples(self):
         season_filter = self._training_season_filter()
         rows=self.database.all(f'''
             SELECT g.commence_time,g.game_id,fs.values_json,cf.expected_margin,
-                   (s.actual_home-s.actual_away) AS actual_margin
+                   (s.actual_home-s.actual_away) AS actual_margin,
+                   g.season AS game_season,cf.created_at AS forecast_created_at,fs.observed_at AS feature_observed_at
             FROM core_forecasts cf
             JOIN games g ON g.game_id=cf.game_id
             LEFT JOIN game_metadata gm ON gm.game_id=g.game_id
@@ -88,19 +107,12 @@ class CandidateTrainer:
             JOIN evaluations e ON e.forecast_id=cf.forecast_id
             JOIN settlements s ON s.settlement_id=e.settlement_id
             WHERE s.revision=(SELECT MAX(s2.revision) FROM settlements s2 WHERE s2.game_id=s.game_id)
-            AND cf.rowid=(
-                SELECT cf2.rowid FROM core_forecasts cf2
-                JOIN evaluations e2 ON e2.forecast_id=cf2.forecast_id
-                WHERE cf2.game_id=cf.game_id
-                ORDER BY cf2.created_at DESC,cf2.rowid DESC
-                LIMIT 1
-            )
             {season_filter}
-            ORDER BY g.commence_time,g.game_id,cf.created_at
+            ORDER BY g.commence_time,g.game_id,cf.created_at DESC
         ''')
         return [
             (str(r['commence_time']),str(r['game_id']),{str(k):float(v) for k,v in json.loads(r['values_json']).items()},float(r['expected_margin']),float(r['actual_margin']))
-            for r in rows
+            for r in self._pregame_rows(rows)
         ]
 
     def train_margin_candidate(self, *, iterations: int=2000, learning_rate: float=.03, l2: float=.02) -> CandidateTrainingResult:
@@ -147,7 +159,8 @@ class CandidateTrainer:
         rows=self.database.all(f'''
             SELECT DISTINCT g.commence_time,g.game_id,fs.values_json,
                    cf.expected_margin,cf.expected_total,cf.home_win_probability,
-                   s.actual_home,s.actual_away
+                   s.actual_home,s.actual_away,
+                   g.season AS game_season,cf.created_at AS forecast_created_at,fs.observed_at AS feature_observed_at
             FROM core_forecasts cf
             JOIN games g ON g.game_id=cf.game_id
             LEFT JOIN game_metadata gm ON gm.game_id=g.game_id
@@ -155,18 +168,11 @@ class CandidateTrainer:
             JOIN evaluations e ON e.forecast_id=cf.forecast_id
             JOIN settlements s ON s.settlement_id=e.settlement_id
             WHERE s.revision=(SELECT MAX(s2.revision) FROM settlements s2 WHERE s2.game_id=s.game_id)
-            AND cf.rowid=(
-                SELECT cf2.rowid FROM core_forecasts cf2
-                JOIN evaluations e2 ON e2.forecast_id=cf2.forecast_id
-                WHERE cf2.game_id=cf.game_id
-                ORDER BY cf2.created_at DESC,cf2.rowid DESC
-                LIMIT 1
-            )
             {season_filter}
-            ORDER BY g.commence_time,g.game_id,cf.created_at
+            ORDER BY g.commence_time,g.game_id,cf.created_at DESC
         ''')
         out=[]
-        for r in rows:
+        for r in self._pregame_rows(rows):
             actual_home=float(r['actual_home']); actual_away=float(r['actual_away'])
             target_win=1.0 if actual_home>actual_away else 0.0 if actual_home<actual_away else 0.5
             out.append((
@@ -427,7 +433,7 @@ class AdaptiveFactorTrainer(CandidateTrainer):
         if len(rows)<self.min_samples:
             raise RuntimeError(f'need at least {self.min_samples} settled forecasts; found {len(rows)}')
         fingerprint=sha256_json({
-            'learner':'adaptive-factor-v2-recency-half-life-6y',
+            'learner':'adaptive-factor-v3-kickoff-safe-recency-half-life-6y',
             'rows':[[row[0],row[1],row[6],row[7],row[8]] for row in rows],
         })
         for existing in self.database.all(
@@ -587,3 +593,4 @@ class ModelRegistry:
         if row['model_type']=='learned_structural':
             return LearnedStructuralModel(version=str(row['version']),**artifact)
         raise RuntimeError(f"unsupported active model type {row['model_type']}")
+

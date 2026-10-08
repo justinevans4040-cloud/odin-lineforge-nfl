@@ -20,6 +20,8 @@ from .sources.geocode import NominatimVenueGeocoder
 from .sources.official_injuries import NflOfficialInjuryClient
 from .distributed import DistributedSimulator, serve_worker
 from .settlement import settle_schedule_rows
+from .pick_ledger import PublishedPickLedger
+from .betting_optimizer import BettingOptimizer
 from .backfill import HistoricalBacktester
 from .health import assess_runtime_health
 from .offline_cache import LocalFootballCache
@@ -82,6 +84,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser('sources')
     sub.add_parser('models')
     sub.add_parser('learning-memory')
+    sub.add_parser('grade-and-learn-bets')
     sub.add_parser('status')
     train=sub.add_parser('train'); train.add_argument('--min-samples',type=int,default=200); train.add_argument('--min-mae-improvement',type=float,default=0.10)
     structural=sub.add_parser('train-structural'); structural.add_argument('--min-samples',type=int,default=200); structural.add_argument('--min-mae-improvement',type=float,default=0.10); structural.add_argument('--min-total-mae-improvement',type=float,default=0.10)
@@ -165,6 +168,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f'BACKFILL FAILED: {exc}'); return 1
         print(f'FORECASTS={result.forecasts_created} SETTLED={result.games_settled} SKIPPED={result.games_skipped} FAILED={result.games_failed}')
         return 0 if result.games_failed==0 else 1
+    if args.command=='grade-and-learn-bets':
+        db.migrate()
+        audit = PublishedPickLedger(db, settings.data_dir/'reports').run()
+        model = BettingOptimizer(db).train()
+        print(json.dumps({'pick_ledger':audit,'betting_calibration':model},sort_keys=True))
+        return 0
     if args.command=='settle-week':
         db.migrate()
         try:
@@ -352,3 +361,4 @@ def main(argv: list[str] | None = None) -> int:
         print(AuditWriter(db).human_forecast_audit(args.forecast_id))
         return 0
     return 2
+

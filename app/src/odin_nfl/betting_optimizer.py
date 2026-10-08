@@ -1,0 +1,113 @@
+"""Guarded, pregame-only betting-category probability calibration.
+
+Keeps CORE model unchanged. Never learns from post-kickoff reports or pushes.
+Small or unvalidated samples do not modify the live decision policy.
+"""
+import hashlib
+import json
+import math
+from datetime import datetime, timezone
+
+
+CATEGORIES = ("h2h", "spreads", "totals", "parlay_2", "parlay_3", "parlay_4", "parlay_5", "parlay_6")
+
+
+def _logit(p):
+    p = min(0.999999, max(0.000001, float(p)))
+    return math.log(p/(1-p))
+
+
+def calibrate(p, delta):
+    return 1/(1+math.exp(-max(-15, min(15, _logit(p)+float(delta)))))
+
+
+def _brier(rows, delta=0):
+    return sum((calibrate(p,delta)-y)**2 for p,y in rows)/len(rows)
+
+
+def active_parameters(db):
+    row = db.one("SELECT parameters_json FROM betting_policy_versions WHERE status='active' ORDER BY created_at DESC LIMIT 1")
+    return json.loads(row["parameters_json"]) if row else {}
+
+
+def fair_for_market(db, kind, probability, push_probability=0):
+    if kind not in CATEGORIES:
+        return probability
+    policy = active_parameters(db)
+    if kind not in policy:
+        return probability
+    at_risk = max(1e-12, 1.0 - float(push_probability))
+    adjusted = calibrate(float(probability)/at_risk, policy[kind]["log_odds_offset"])
+    return max(0.0, min(at_risk, adjusted*at_risk))
+
+
+class BettingOptimizer:
+    def __init__(self, db, min_samples=40, min_validation=10):
+        self.db = db
+        self.min_samples, self.min_validation = min_samples, min_validation
+
+    def _samples(self, category):
+        rows = self.db.all(
+            """WITH ranked AS (
+             SELECT p.game_id,p.week,p.report_generated_at,p.fair_probability,
+             g.grade,ROW_NUMBER() OVER (
+                PARTITION BY p.season,p.week,p.game_id,p.category
+                ORDER BY p.report_generated_at DESC,p.pick_id DESC
+             ) AS rn
+             FROM published_predictions p JOIN prediction_grades g ON g.pick_id=p.pick_id
+             WHERE p.category=? AND g.grade IN ('WIN','LOSS')
+             AND p.fair_probability IS NOT NULL)
+             SELECT report_generated_at,fair_probability,grade FROM ranked
+             WHERE rn=1 ORDER BY report_generated_at""", (category,))
+        return [(float(r["fair_probability"]), 1.0 if r["grade"]=="WIN" else 0.0) for r in rows
+                if 0 < float(r["fair_probability"]) < 1]
+
+    def train(self):
+        existing = active_parameters(self.db)
+        proposed = dict(existing)
+        metrics = {}
+        improved = False
+        for category in CATEGORIES:
+            rows = self._samples(category)
+            evidence = {"sample_count": len(rows), "eligible": False}
+            if len(rows) < self.min_samples:
+                evidence["reason"] = "insufficient_pregame_outcomes"
+                metrics[category] = evidence
+                continue
+            split = max(1, int(len(rows)*0.70))
+            train, holdout = rows[:split], rows[split:]
+            if len(holdout) < self.min_validation:
+                evidence["reason"] = "insufficient_holdout"
+                metrics[category] = evidence
+                continue
+            prior = 30.0
+            mean_p = sum(p for p,y in train)/len(train)
+            empirical = (sum(y for p,y in train)+prior*mean_p)/(len(train)+prior)
+            delta = max(-0.45, min(0.45, _logit(empirical)-_logit(mean_p)))
+            baseline = _brier(holdout)
+            candidate = _brier(holdout, delta)
+            evidence.update({"eligible": candidate + 0.0001 < baseline,
+                             "baseline_brier": baseline, "candidate_brier": candidate,
+                             "log_odds_offset": delta, "train_count": len(train),
+                             "holdout_count": len(holdout)})
+            if evidence["eligible"]:
+                proposed[category] = {"log_odds_offset": delta, "training_samples": len(train),
+                                      "validation_samples": len(holdout)}
+                improved = True
+            metrics[category] = evidence
+        fingerprint = hashlib.sha256(json.dumps(
+            {"samples": {cat:self._samples(cat) for cat in CATEGORIES},
+             "optimizer": "pregame-calibration-v1"},
+            sort_keys=True,separators=(",",":")).encode()).hexdigest()
+        if self.db.one("SELECT policy_id FROM betting_policy_versions WHERE fingerprint=?",(fingerprint,)):
+            return {"reused": True, "activated": False, "metrics": metrics}
+        policy_id = fingerprint[:24]
+        with self.db.transaction() as con:
+            if improved:
+                con.execute("UPDATE betting_policy_versions SET status='retired' WHERE status='active'")
+            con.execute(
+                "INSERT INTO betting_policy_versions VALUES(?,?,?,?,?,?)",
+                (policy_id,datetime.now(timezone.utc).isoformat(),"active" if improved else "candidate",
+                 fingerprint,json.dumps(proposed,sort_keys=True),json.dumps(metrics,sort_keys=True)))
+        return {"reused": False, "activated": improved, "metrics": metrics}
+

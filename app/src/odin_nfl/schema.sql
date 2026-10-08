@@ -148,3 +148,37 @@ CREATE TABLE IF NOT EXISTS game_metadata(
     away_rest REAL,
     uncertainty REAL NOT NULL DEFAULT 0.0
 );
+
+-- Immutable publication evidence; grading is updated separately from the pick itself.
+CREATE TABLE IF NOT EXISTS published_predictions(
+    pick_id TEXT PRIMARY KEY,
+    season INTEGER NOT NULL,
+    week INTEGER NOT NULL,
+    game_id TEXT NOT NULL,
+    category TEXT NOT NULL,
+    report_generated_at TEXT NOT NULL,
+    kickoff_at TEXT NOT NULL,
+    model_version TEXT NOT NULL,
+    selection_json TEXT NOT NULL,
+    price_american INTEGER,
+    fair_probability REAL,
+    source_file TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_published_predictions_scope ON published_predictions(season,week,category);
+CREATE TABLE IF NOT EXISTS prediction_grades(
+    pick_id TEXT PRIMARY KEY REFERENCES published_predictions(pick_id),
+    grade TEXT NOT NULL CHECK(grade IN ('WIN','LOSS','PUSH','PENDING','EXCLUDED_LATE')),
+    graded_at TEXT NOT NULL,
+    unit_profit REAL,
+    details_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS betting_policy_versions(
+    policy_id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('candidate','active','retired')),
+    fingerprint TEXT NOT NULL UNIQUE,
+    parameters_json TEXT NOT NULL,
+    metrics_json TEXT NOT NULL
+);
+
