@@ -1,0 +1,15 @@
+[Unit]
+Description=ODIN NFL refresh current sportsbook quote observations (not simulation)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash %h/.local/share/odin-lineforge-nfl/app/scripts/refresh-live-odds.sh
+TimeoutStartSec=270
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target
+
