@@ -1,5 +1,7 @@
 const $ = (id) => document.getElementById(id);
 let running = false;
+let currentReportId = null;
+let refreshSequence = 0;
 const CUSTOM_PARLAY_MIN_LEGS = 2;
 const CUSTOM_PARLAY_MAX_LEGS = 6;
 const MAX_SAVED_PARLAYS = 20;
@@ -29,8 +31,13 @@ function value(obj, keys, fallback = "—") {
   return fallback;
 }
 
+function sourceNumber(input) {
+  if (input === null || input === undefined || input === '') return NaN;
+  return Number(input);
+}
+
 function pct(input) {
-  const number = Number(input);
+  const number = sourceNumber(input);
   return Number.isFinite(number) ? `${(number * 100).toFixed(1)}%` : "—";
 }
 
@@ -116,8 +123,9 @@ function renderSavedParlays() {
     ? savedParlays.map(item => {
         const odds = Number(item.odin_odds);
         const savedAt = prettyTime(item.saved_at);
+        const historicalFlag = !currentReportId || item.source_report_id !== currentReportId ? ' ? HISTORICAL SNAPSHOT (NOT CURRENT)' : ' ? CURRENT REPORT';
         const legs = item.legs.map(leg => `<li><b>${esc(leg.selection)}</b><span>${esc(leg.matchup)} · ${esc(leg.pick_type)}</span></li>`).join("");
-        return `<article class="saved-parlay-card"><header><div><small>SAVED ${esc(savedAt)}</small><h4>${item.legs.length}-Pick Parlay</h4></div><button data-saved-delete="${esc(item.id)}">DELETE</button></header><div class="saved-parlay-numbers"><div><small>ODIN PROBABILITY</small><strong>${esc(pct(item.odin_probability))}</strong></div><div><small>ODIN ODDS</small><strong>${odds > 0 ? "+" : ""}${esc(odds)}</strong></div></div><ol>${legs}</ol>${calculatorMarkup(`saved:${item.id}`, odds)}</article>`;
+        return `<article class="saved-parlay-card"><header><div><small>SAVED ${esc(savedAt)}${esc(historicalFlag)}</small><h4>${item.legs.length}-Pick Parlay</h4></div><button data-saved-delete="${esc(item.id)}">DELETE</button></header><div class="saved-parlay-numbers"><div><small>ODIN PROBABILITY</small><strong>${esc(pct(item.odin_probability))}</strong></div><div><small>ODIN ODDS</small><strong>${odds > 0 ? "+" : ""}${esc(odds)}</strong></div></div><ol>${legs}</ol>${calculatorMarkup(`saved:${item.id}`, odds)}</article>`;
       }).join("")
     : `<p class="saved-parlay-empty">Build a parlay and save it here to compare with your other picks.</p>`;
 }
@@ -137,6 +145,7 @@ function saveCustomParlay() {
     saved_at: new Date().toISOString(),
     odin_probability: Number(customParlayQuote.odin_probability),
     odin_odds: Number(customParlayQuote.odin_odds),
+    source_report_id: currentReportId,
     legs: selected.map(item => ({
       selection: singleSelection(item),
       matchup: item.away && item.home ? `${item.away} @ ${item.home}` : String(item.game_id || ""),
@@ -170,17 +179,26 @@ function betRow(p, index) {
   const atLimit = customParlayIds.length >= CUSTOM_PARLAY_MAX_LEGS;
   const disabled = !selected && atLimit;
   const reason = atLimit ? "Six-leg maximum" : "";
-  const odinPrice = Number(p.odin_odds);
-  return `<section class="bet-row${selected ? " selected-pick" : ""}"><div class="bet-heading"><small>${esc(p.pick_type || "Pick")}</small><strong>${esc(selection)}</strong></div><dl><div><dt>ODIN probability</dt><dd>${esc(pct(prob))}</dd></div><div><dt>ODIN odds</dt><dd>${odinPrice > 0 ? "+" : ""}${esc(Number.isFinite(odinPrice) ? odinPrice : "—")}</dd></div></dl>${calculatorMarkup(`single:${id}`, odinPrice)}<button class="custom-add${selected ? " selected" : ""}" data-custom-add="${esc(id)}"${disabled ? " disabled" : ""}>${selected ? "REMOVE" : "ADD TO YOUR PARLAY"}</button>${reason && !selected ? `<p class="button-note">${esc(reason)}</p>` : ""}</section>`;
+  const odinPrice = sourceNumber(p.odin_odds);
+  const evNum = sourceNumber(p.ev);
+  const marketPrice = sourceNumber(p.price_american);
+  const book = String(p.book || "").trim();
+  const evCell = Number.isFinite(evNum)
+    ? `<div><dt>EV</dt><dd>${esc((evNum * 100).toFixed(1))}%</dd></div>`
+    : "";
+  const bookCell = Number.isFinite(marketPrice)
+    ? `<div><dt>${esc(book ? book.toUpperCase() : "BOOK")}</dt><dd>${marketPrice > 0 ? "+" : ""}${esc(marketPrice)}</dd></div>`
+    : "";
+  return `<section class="bet-row${selected ? " selected-pick" : ""}"><div class="bet-heading"><small>${esc(p.pick_type || "Pick")}</small><strong>${esc(selection)}</strong></div><dl><div><dt>ODIN probability</dt><dd>${esc(pct(prob))}</dd></div><div><dt>ODIN odds</dt><dd>${odinPrice > 0 ? "+" : ""}${esc(Number.isFinite(odinPrice) ? odinPrice : "—")}</dd></div>${evCell}${bookCell}</dl>${calculatorMarkup(`single:${id}`, Number.isFinite(marketPrice) && marketPrice !== 0 ? marketPrice : odinPrice)}<button class="custom-add${selected ? " selected" : ""}" data-custom-add="${esc(id)}"${disabled ? " disabled" : ""}>${selected ? "REMOVE" : "ADD TO YOUR PARLAY"}</button>${reason && !selected ? `<p class="button-note">${esc(reason)}</p>` : ""}</section>`;
 }
 
 function gameCard(picks) {
   const first = picks[0] || {};
   const matchup = first.away && first.home ? `${first.away} @ ${first.home}` : value(first, ["matchup", "game", "game_id"]);
-  const awayScore = Number(first.expected_away_score);
-  const homeScore = Number(first.expected_home_score);
-  const homeSpread = Number(first.odin_home_spread);
-  const total = Number(first.odin_total);
+  const awayScore = sourceNumber(first.expected_away_score);
+  const homeScore = sourceNumber(first.expected_home_score);
+  const homeSpread = sourceNumber(first.odin_home_spread);
+  const total = sourceNumber(first.odin_total);
   const projected = Number.isFinite(awayScore) && Number.isFinite(homeScore)
     ? `${first.away} ${awayScore.toFixed(1)} · ${first.home} ${homeScore.toFixed(1)}`
     : "—";
@@ -263,43 +281,97 @@ function parlayCard(p, index) {
   const legs = Array.isArray(p.legs) ? p.legs : [];
   const label = value(p, ["label", "name", "ticket_name"], `ODIN ${legs.length}-leg pick`);
   const prob = value(p, ["odin_probability", "win_probability", "probability"]);
-  const odinAmerican = Number(p.odin_odds);
+  const odinAmerican = sourceNumber(p.odin_odds);
   return `<article class="card"><h3>${esc(label)}</h3><dl><div><dt>Legs</dt><dd>${legs.length}</dd></div><div><dt>ODIN probability</dt><dd>${esc(pct(prob))}</dd></div><div><dt>ODIN odds</dt><dd>${odinAmerican > 0 ? "+" : ""}${esc(Number.isFinite(odinAmerican) ? odinAmerican : "—")}</dd></div></dl><p>${legs.map(x => esc(value(x,["selection","pick","label"],JSON.stringify(x)))).join(" · ")}</p>${calculatorMarkup(`published:${index}`, odinAmerican)}</article>`;
 }
 
+function renderPerformance(summary) {
+  if (!summary || summary.kind !== "ODIN_ENGINE_VERIFIED_PREGAME_PICK_LEDGER") {
+    $("performanceUpdated").textContent = "Waiting for a verified engine ledger";
+    $("performanceTotals").textContent = "No verified grading published yet.";
+    $("performanceCategories").innerHTML = "";
+    return;
+  }
+  $("performanceUpdated").textContent = "Engine graded: " + prettyTime(summary.generated_at_utc);
+  const wins = sourceNumber(summary.total_wins);
+  const losses = sourceNumber(summary.total_losses);
+  const pctValue = sourceNumber(summary.overall_win_percentage);
+  const overall = Number.isFinite(pctValue) ? pctValue.toFixed(2) + "%" : "?";
+  $("performanceTotals").innerHTML = `<div><small>WINS</small><b>${esc(Number.isFinite(wins) ? wins : "?")}</b></div><div><small>LOSSES</small><b>${esc(Number.isFinite(losses) ? losses : "?")}</b></div><div><small>WIN RATE</small><b>${esc(overall)}</b></div>`;
+  const categories = Array.isArray(summary.categories) ? summary.categories : [];
+  const categoryNames = {winner:"GAME WINNER",h2h:"MONEYLINE",spreads:"SPREAD",totals:"OVER / UNDER",parlay_2:"2-LEG PARLAY",parlay_3:"3-LEG PARLAY",parlay_4:"4-LEG PARLAY",parlay_5:"5-LEG PARLAY",parlay_6:"6-LEG PARLAY"};
+  $("performanceCategories").innerHTML = categories.length
+    ? categories.map(item => `<div><span>${esc(categoryNames[item.category] || item.category)}</span><strong>${esc(item.wins)} W / ${esc(item.losses)} L</strong><b>${esc(item.win_percentage === null ? "?" : String(item.win_percentage) + "%")}</b></div>`).join("")
+    : "<p>Awaiting completed pregame selections.</p>";
+}
+
 async function refresh() {
+  const sequence = ++refreshSequence;
   try {
     const response = await fetch("/api/status", {cache: "no-store"});
+    if (!response.ok) throw new Error("Ichabod unavailable: HTTP " + response.status);
     const data = await response.json();
+    if (sequence !== refreshSequence) return;
     const report = data.report || {};
     const service = data.service || {};
+    const verified = Boolean(data.ok && report.source_version_match !== false);
     running = Boolean(service.active);
-    $("engineState").textContent = running ? "RUNNING" : (service.result === "success" ? "READY" : String(service.state || "UNKNOWN").toUpperCase());
+    $("engineState").textContent = running ? "RUNNING" : !verified ? "OUTDATED" : "READY";
     $("run").disabled = running;
-    $("run").textContent = running ? "ENGINE RUNNING…" : "RUN NFL ENGINE";
-    $("model").textContent = report.model_version || "—";
-    $("slate").textContent = report.week ? `${report.season_type || "NFL"} WEEK ${report.week}` : "—";
-    $("sims").textContent = report.simulations_per_game ? Number(report.simulations_per_game).toLocaleString() : "—";
+    $("run").textContent = running ? "ENGINE RUNNING?" : "RUN NFL ENGINE";
+    $("model").textContent = report.model_version || report.model_id || "?";
+    $("sourceModel").textContent = report.model_id || "?";
+    $("sourceMatch").textContent = verified ? "MATCHES ACTIVE MODEL" : "WAITING FOR CURRENT MODEL OUTPUT";
+    $("reportId").textContent = report.report_id || "?";
+    $("sourceUpdated").textContent = prettyTime(report.generated_at_utc);
+    $("sourceServer").textContent = report.source || "Unavailable";
+    $("learningState").textContent = report.learning_applied === true ? "ADAPTIVE MODEL ACTIVE" : "BASE MODEL";
+    $("betCalibration").textContent = report.betting_calibration || "UNVERIFIED";
+    $("sourceOddsTime").textContent = prettyTime(report.odds_snapshot_at);
+    renderPerformance(report.performance);
+    $("guideSims").textContent = report.simulations_per_game ? Number(report.simulations_per_game).toLocaleString() : "a published number of";
+    $("slate").textContent = report.week ? `${report.season_type || "NFL"} WEEK ${report.week}` : "?";
+    $("sims").textContent = report.simulations_per_game ? Number(report.simulations_per_game).toLocaleString() : "?";
     $("generated").textContent = prettyTime(report.generated_at_local || report.generated_at_utc);
-    $("games").textContent = String(report.game_count ?? "—");
-    const singles = Array.isArray(report.singles) ? report.singles : [];
-    const parlays = Array.isArray(report.parlays) ? report.parlays : [];
+    $("games").textContent = String(report.game_count ?? "?");
+    const singles = verified && Array.isArray(report.singles) ? report.singles : [];
+    const parlays = verified && Array.isArray(report.parlays) ? report.parlays : [];
+    const nextReportId = verified ? (report.report_id || null) : null;
+    if (nextReportId !== currentReportId) {
+      customParlayQuote = null;
+      customParlayRequest++;
+    }
+    currentReportId = nextReportId;
     latestSingles = singles;
     const currentIds = new Set(singles.map(singleId));
     customParlayIds = customParlayIds.filter(id => currentIds.has(id));
-    $("singleCount").textContent = singles.length;
-    $("parlayCount").textContent = parlays.length;
-    $("publishedSingles").textContent = singles.length;
-    $("publishedParlays").textContent = parlays.length;
+    $("singleCount").textContent = String(singles.length);
+    $("parlayCount").textContent = String(parlays.length);
+    $("publishedSingles").textContent = String(singles.length);
+    $("publishedParlays").textContent = String(parlays.length);
     renderSingles();
     if (customParlayIds.length >= CUSTOM_PARLAY_MIN_LEGS) requestCustomParlayQuote();
-    $("parlayCards").innerHTML = parlays.length ? parlays.map(parlayCard).join("") : empty("parlays", report.avoid_count);
-    $("footerStatus").textContent = `${running ? "ODIN running" : "ODIN output loaded"} · ${prettyTime(data.server_time_utc)}`;
+    $("parlayCards").innerHTML = parlays.length ? parlays.map(parlayCard).join("") : empty("parlays");
+    $("footerStatus").textContent = `${running ? "ODIN engine running" : !verified ? "OUTDATED MODEL: predictions temporarily withheld" : "Verified Ichabod output"} ? ${prettyTime(data.server_time_utc)}`;
   } catch (error) {
+    if (sequence !== refreshSequence) return;
+    latestSingles = [];
+    customParlayIds = [];
+    currentReportId = null;
+    customParlayQuote = null;
+    customParlayRequest++;
+    $("engineState").textContent = "CONNECTION LOST";
+    $("sourceMatch").textContent = "ICHABOD CONNECTION FAILED";
+    renderPerformance(null);
+    $("singleCount").textContent = "0";
+    $("publishedSingles").textContent = "0";
+    $("parlayCount").textContent = "0";
+    $("publishedParlays").textContent = "0";
+    $("singleCards").innerHTML = empty("verified picks");
+    $("parlayCards").innerHTML = empty("verified parlays");
     $("footerStatus").textContent = String(error);
   }
 }
-
 async function runEngine() {
   if (running) return;
   $("run").disabled = true;
@@ -356,11 +428,12 @@ document.querySelector("main").addEventListener("input", event => {
 });
 loadSavedParlays();
 refresh();
-setInterval(() => {
-  if (!customParlayIds.length) refresh();
-}, 60000);
+setInterval(refresh, 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+window.addEventListener("focus", refresh);
 setInterval(() => {
   const previousWeek = savedParlayWeek;
   loadSavedParlays();
   if (savedParlayWeek !== previousWeek) renderSavedParlays();
 }, 60000);
+
