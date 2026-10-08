@@ -128,8 +128,14 @@ def _resolve_game_id(database: Database, row: dict) -> str | None:
         (game_id,),
     ) if game_id else None
     season, week = row.get("season"), row.get("week")
+    requested_phase = str(row.get("game_type") or row.get("season_type") or "").upper()
     home, away = _normalize_team(row.get("home_team")), _normalize_team(row.get("away_team"))
+    direct_meta = database.one(
+        "SELECT season_type FROM game_metadata WHERE game_id=?", (game_id,)
+    ) if direct is not None else None
     if direct is not None and (
+        not requested_phase or direct_meta is None or str(direct_meta["season_type"]).upper() == requested_phase
+    ) and (
         (not home and not away) or
         (_normalize_team(direct["home_team"]), _normalize_team(direct["away_team"])) == (home, away)
     ):
@@ -140,12 +146,16 @@ def _resolve_game_id(database: Database, row: dict) -> str | None:
     if season is None or week is None or not home or not away:
         return None
     candidates = database.all(
-        "SELECT game_id, home_team, away_team FROM games WHERE season=? AND week=?",
+        "SELECT g.game_id, g.home_team, g.away_team, gm.season_type FROM games g "
+        "LEFT JOIN game_metadata gm ON gm.game_id=g.game_id "
+        "WHERE g.season=? AND g.week=?",
         (int(season), int(week)),
     )
     matches = [
         str(g["game_id"]) for g in candidates
         if (_normalize_team(g["home_team"]), _normalize_team(g["away_team"])) == (home, away)
+        and (not requested_phase or g["season_type"] is None
+             or str(g["season_type"]).upper() == requested_phase)
     ]
     return matches[0] if len(matches) == 1 else None
 
