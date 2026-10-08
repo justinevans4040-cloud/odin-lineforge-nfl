@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import html
 import json
 import os
 import re
@@ -57,12 +59,6 @@ def _find_report(root: Path, season: int, season_type: str, week: int | None) ->
     if season_type.upper() != "REG":
         raise ValueError(f"REGULAR_SEASON_ONLY (requested={season_type})")
     reports = root / "data" / "reports"
-    if week is not None:
-        stem = f"{season}-{season_type}-week-{week}"
-        txt = reports / f"{stem}.txt"
-        js = reports / f"{stem}.json"
-        if txt.exists():
-            return txt, js
     pointer = reports / "current-published.json"
     if not pointer.is_file():
         raise FileNotFoundError(f"no guarded publication pointer under {reports}")
@@ -76,6 +72,10 @@ def _find_report(root: Path, season: int, season_type: str, week: int | None) ->
     js = Path(str(payload.get("report_json") or ""))
     if not txt.is_file() or not js.is_file():
         raise FileNotFoundError("guarded publication pointer targets are missing")
+    if txt.resolve().parent!=reports.resolve() or js.resolve().parent!=reports.resolve():
+        raise ValueError("guarded report paths must be inside canonical report directory")
+    if week is not None and int(payload.get("week") or -1)!=week:
+        raise ValueError("requested week does not match current ODIN publication")
     return txt, js
 
 
@@ -261,6 +261,23 @@ def render(txt_path: Path, json_path: Path, out_html: Path, out_txt: Path, *, ro
         except json.JSONDecodeError:
             meta = {}
 
+    if not meta or not meta.get("model_version"):
+        raise RuntimeError("published ODIN engine model missing; output withheld")
+    db=root/"data"/"odin_nfl.sqlite3"
+    if db.is_file():
+        with sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro",uri=True) as conn:
+            row=conn.execute(
+                "SELECT version FROM model_versions WHERE status='active' "
+                "AND model_type='adaptive_factor' ORDER BY created_at DESC LIMIT 1"
+            ).fetchone()
+        current=row[0] if row else None
+        declared=meta.get("learning_version") if meta.get("learning_applied") else None
+        if current!=declared:
+            raise RuntimeError("ODIN model updated: refusing to publish old predictions")
+    report_sha=hashlib.sha256(json_path.read_bytes()).hexdigest()[:12]
+    model_id=hashlib.sha256(str(meta["model_version"]).encode()).hexdigest()[:12]
+    model_stamp=f"Ichabod model {model_id} | published report {report_sha}"
+
     ts = meta.get("generated_at_local") or meta.get("generated_at_utc")
     if ts:
         try:
@@ -280,15 +297,37 @@ def render(txt_path: Path, json_path: Path, out_html: Path, out_txt: Path, *, ro
     honesty = ""
 
     parlay_head, parlay_body, parlay_extra = _parlay_block(text, meta)
+    # These are the *published* ODIN model combinations, not new calculations.
+    if not model_only:
+        components=[]
+        for n in range(2,7):
+            ticket=(meta.get("parlays") or {}).get(str(n))
+            if not ticket or ticket.get("odin_odds") is None:
+                continue
+            legs=" + ".join(html.escape(str(x.get("label") or "")) for x in ticket.get("legs",[]) if isinstance(x,dict))
+            prob=float(ticket["odin_probability"])
+            price=int(ticket["odin_odds"])
+            calibration=str(ticket.get("calibration_status") or "UNVALIDATED")
+            components.append(
+                f'<p><b>ODIN {n}-leg model combination</b><br>'
+                f'ODIN {prob:.1%} ? estimated fair odds {price:+d} ? '
+                f'{html.escape(calibration)} calibration<br>{legs}</p>'
+            )
+        if components:
+            parlay_head='<p class="verdict spec">ODIN published 2 to 6 leg model combinations</p>'
+            parlay_body="".join(components)
+            parlay_extra='<p class="note">Model-derived estimates, not executable bookmaker parlays. Cross-game dependence is not established.</p>'
     straights = _model_picks_for_display(meta)
+    if not model_only:
+        straights.extend(_straights_for_display(root,meta,text))
     if model_only:
         parlay_head = '<p class="verdict skip">ODIN parlays unavailable</p>'
         parlay_body = ''
         parlay_extra = ''
     empty_text = "No local model picks available" if model_only else "No actionable straights"
-    straight_items = "\n".join(f'<li class="pick">{s}</li>' for s in straights) or f"<li>{empty_text}</li>"
+    straight_items = "\n".join(f'<li class="pick">{html.escape(s)}</li>' for s in straights) or f"<li>{html.escape(empty_text)}</li>"
 
-    mobile_txt_lines = [f"ODIN NFL {title_week}", stamp, ""]
+    mobile_txt_lines = [f"ODIN NFL {title_week}", stamp, model_stamp, ""]
     parlay_txt = "MODE: OFFLINE MODEL-ONLY" if model_only else "ODIN PARLAYS: UNAVAILABLE"
     for n in (2, 3, 4, 5, 6):
         t = (meta.get("parlays") or {}).get(str(n))
@@ -328,7 +367,7 @@ a {{ color:var(--blue); }}
 </head>
 <body>
 <h1>ODIN LineForge — NFL</h1>
-<p class="meta">{stamp} · {title_week}</p>
+<p class="meta">{html.escape(stamp)} | {html.escape(title_week)}<br>{html.escape(model_stamp)}<br>Model {html.escape(str(meta["model_version"]))}</p>
 <div class="card">
 <h2>Parlay</h2>
 {parlay_head}
@@ -371,3 +410,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
