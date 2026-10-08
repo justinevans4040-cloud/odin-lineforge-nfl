@@ -84,8 +84,12 @@ class PublishedPickLedger:
                 continue
             for entry in entries(report):
                 legs = entry.get("legs") or [entry]
-                games = [self.db.one("SELECT commence_time FROM games WHERE game_id=?", (leg["game_id"],)) for leg in legs]
+                games = [self.db.one("SELECT commence_time,season,week FROM games WHERE game_id=?", (leg["game_id"],)) for leg in legs]
                 if any(game is None for game in games):
+                    continue
+                # A report cannot silently misattribute another season or week.
+                # Prevents a future opponent/result from entering historical performance.
+                if any(int(game["season"]) != season or int(game["week"]) != week for game in games):
                     continue
                 try:
                     kickoff = min(as_utc(game["commence_time"], kickoff=True) for game in games)
@@ -114,7 +118,9 @@ class PublishedPickLedger:
                 result = "EXCLUDED_LATE"
             else:
                 grades = [score(self.db, leg) for leg in (p.get("legs") or [p])]
-                result = ("PENDING" if None in grades else "LOSS" if "LOSS" in grades
+                # A parlay is irreversibly lost once ANY leg loses; an
+                # outstanding leg must not hide a known losing selection.
+                result = ("LOSS" if "LOSS" in grades else "PENDING" if None in grades
                           else "PUSH" if "PUSH" in grades else "WIN")
             profit = None
             odds = row["price_american"]
@@ -140,7 +146,10 @@ class PublishedPickLedger:
         rows = self.db.all(
             """WITH ranked AS (
             SELECT p.category,g.grade,g.unit_profit,ROW_NUMBER() OVER (
-            PARTITION BY p.season,p.week,p.game_id,p.category
+            PARTITION BY p.season,p.week,p.game_id,p.category,
+              json_extract(p.selection_json,'$.selection'),
+              COALESCE(CAST(json_extract(p.selection_json,'$.line') AS TEXT),'NO_LINE'),
+              COALESCE(json_extract(p.selection_json,'$.legs'),'NO_LEGS')
             ORDER BY p.report_generated_at DESC,p.pick_id DESC) AS rn
             FROM published_predictions p JOIN prediction_grades g ON p.pick_id=g.pick_id
             WHERE g.grade IN ('WIN','LOSS','PUSH'))
