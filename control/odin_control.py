@@ -349,11 +349,49 @@ def _published_performance() -> dict:
             key:data.get(key) for key in (
                 "generated_at_utc","kind","grades","categories",
                 "total_wins","total_losses","overall_win_percentage",
-                "betting_optimizer_active","performance_scope",
+                "betting_optimizer_active","performance_scope","weekly",
             )
         }
     except (ValueError,OSError,json.JSONDecodeError):
         return {}
+
+
+def _current_futures(report: dict, report_hash: str | None, stale_model: bool) -> dict:
+    """Display only an actual 500k-run produced by the CURRENT ODIN model."""
+    path=REPORTS/"season-outlook-2026.json"
+    if stale_model or not report_hash or not path.is_file():
+        return {"valid":False,"status":"CURRENT_ODIN_PROJECTION_PENDING"}
+    try:
+        raw=json.loads(path.read_text(encoding="utf-8"))
+        sims=raw.get("simulations") or {}
+        version=raw.get("active_odin_model")
+        if (version!=report.get("model_version")
+            or raw.get("published_week5_sha256")!=report_hash
+            or int(sims.get("total_simulations",0))!=500000
+            or int(raw.get("source_schedule_verified_count",0))!=272):
+            return {"valid":False,"status":"STALE_PROJECTION_MODEL_OR_REPORT"}
+        top=raw.get("top_contenders") or []
+        if len(top)!=32 or abs(sum(float(x["champion_probability"]) for x in top)-1)>0.00001:
+            return {"valid":False,"status":"INVALID_SEASON_MATH"}
+        match=sims.get("matchup_probability") or {}
+        match=sorted(match.items(),key=lambda p:p[1],reverse=True)
+        return {
+            "valid":True,"status":"ODIN_RESEARCH_PROJECTION",
+            "generated_at_utc":raw.get("created_at_utc"),
+            "simulation_count":500000,
+            "source_schedule_count":272,
+            "verified_completed_scores":int(raw["espn_final_scores_crosschecked_with_odin"]),
+            "future_regular_games":int(raw["future_regular_games"]),
+            "model_id":hashlib.sha256(str(version).encode()).hexdigest()[:12],
+            "favorite":top[0],
+            "top_contenders":top[:8],
+            "most_likely_matchup":{"teams":match[0][0],"probability":match[0][1]} if match else None,
+            "projection_kind":"RESEARCH_ONLY_NOT_VERIFIED_BETTING_EDGE",
+            "methodology":"500,000 ODIN model-based season and playoff simulations",
+            "qualification":"Future injuries, weather, form changes and exact NFL tiebreakers not modeled; no independently executable sportsbook futures odds.",
+        }
+    except (KeyError,ValueError,TypeError,ArithmeticError,OSError,json.JSONDecodeError):
+        return {"valid":False,"status":"UNVERIFIABLE_SEASON_PROJECTION"}
 
 
 def snapshot() -> dict:
@@ -417,6 +455,7 @@ def snapshot() -> dict:
             "odds_snapshot_at": report.get("odds_snapshot_at"),
             "source_version_match": not stale_model,
             "performance": _published_performance(),
+            "season_outlook":_current_futures(report,report_hash,stale_model),
             "simulations_per_game": report.get("simulations_per_game"),
             "season_type": report.get("season_type"),
             "week": report.get("week"),
