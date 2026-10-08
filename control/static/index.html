@@ -52,30 +52,35 @@
         <article><small>PARLAYS</small><b id="publishedParlays">—</b></article>
       </section>
 
-      <section class="season-outlook" aria-labelledby="seasonOutlookTitle">
+      <section class="season-outlook live-integrity" aria-labelledby="seasonOutlookTitle">
         <header>
-          <div><p class="kicker">500,000 FULL-SEASON SIMULATIONS</p><h2 id="seasonOutlookTitle">Championship Picks</h2></div>
-          <div class="champion-pick"><small>SUPER BOWL CHAMPION</small><strong>Seattle Seahawks</strong><span>19.12%</span></div>
+          <div><p class="kicker">LIVE FROM ICHABOD ? ODIN LINEFORGE</p><h2 id="seasonOutlookTitle">Engine Verification</h2></div>
+          <div class="champion-pick"><small>MODEL ID</small><strong id="sourceModel">VERIFYING</strong><span id="sourceMatch">CHECKING CURRENT MODEL</span></div>
         </header>
         <div class="conference-picks">
           <article>
-            <h3>AFC Champion</h3>
-            <ol>
-              <li><b>Buffalo Bills</b><span>20.33%</span></li>
-              <li><b>Jacksonville Jaguars</b><span>17.25%</span></li>
-              <li><b>Baltimore Ravens</b><span>15.93%</span></li>
-            </ol>
+            <h3>Published engine output</h3>
+            <p class="integrity-row">Report signature <b id="reportId">?</b></p>
+            <p class="integrity-row">Updated <b id="sourceUpdated">?</b></p>
+            <p class="integrity-row">Source <b id="sourceServer">?</b></p>
           </article>
-          <div class="super-bowl-matchup"><small>PROJECTED SUPER BOWL</small><strong>Buffalo Bills <span>vs.</span> Seattle Seahawks</strong></div>
+          <div class="super-bowl-matchup integrity-mid"><small>SINGLE SOURCE OF TRUTH</small><strong>Ichabod <span>?</span> ODIN Engine <span>?</span> This Display</strong></div>
           <article>
-            <h3>NFC Champion</h3>
-            <ol>
-              <li><b>Seattle Seahawks</b><span>31.27%</span></li>
-              <li><b>Los Angeles Rams</b><span>13.62%</span></li>
-              <li><b>Detroit Lions</b><span>11.32%</span></li>
-            </ol>
+            <h3>Learning and markets</h3>
+            <p class="integrity-row">Adaptive learning <b id="learningState">?</b></p>
+            <p class="integrity-row">Bet calibration <b id="betCalibration">?</b></p>
+            <p class="integrity-row">Odds captured <b id="sourceOddsTime">?</b></p>
           </article>
         </div>
+        <p class="integrity-disclaimer">Only the latest verified ODIN report is displayed. Model parlay odds are estimates, not bookmaker offers.</p>
+      </section>
+
+
+      <section class="performance-panel" aria-labelledby="performanceTitle">
+        <header><div><p class="kicker">ODIN VERIFIED RESULTS</p><h2 id="performanceTitle">Win / Loss Ledger</h2></div><small id="performanceUpdated">Awaiting engine ledger</small></header>
+        <div id="performanceTotals" class="performance-totals">Loading verified results?</div>
+        <div id="performanceCategories" class="performance-categories"></div>
+        <p class="integrity-disclaimer">Only verified pregame selections count. Each betting category is counted separately. These records are predictions, not wagers placed or guaranteed returns.</p>
       </section>
 
       <nav class="tabs">
@@ -138,7 +143,7 @@
             <li><strong>Game conditions:</strong> injuries, player availability, rest, travel, home field, weather, roof, playing surface, and matchup strengths.</li>
             <li><strong>Score projection:</strong> ODIN .3 turns those factors into an expected score, spread, and total.</li>
             <li><strong>Learning:</strong> after games finish, ODIN compares its predictions with the results and adjusts how much each factor matters while keeping ODIN .3 as the foundation.</li>
-            <li><strong>Simulation:</strong> ODIN runs 250,000 possible versions of each game. The number of winning outcomes becomes ODIN probability and ODIN odds.</li>
+            <li><strong>Simulation:</strong> ODIN runs <strong id="guideSims">the published number of</strong> possible versions of each game. The number of winning outcomes becomes ODIN probability and ODIN odds.</li>
           </ol>
         </section>
 
@@ -159,3 +164,5 @@
   <script src="app.js"></script>
 </body>
 </html>
+
+⏳ Process is running. Use read_process_output to get more output.
