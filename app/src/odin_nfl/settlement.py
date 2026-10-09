@@ -134,7 +134,7 @@ def _resolve_game_id(database: Database, row: dict) -> str | None:
         "SELECT season_type FROM game_metadata WHERE game_id=?", (game_id,)
     ) if direct is not None else None
     if direct is not None and (
-        not requested_phase or direct_meta is None or str(direct_meta["season_type"]).upper() == requested_phase
+        not requested_phase or (direct_meta is not None and str(direct_meta["season_type"]).upper() == requested_phase)
     ) and (
         (not home and not away) or
         (_normalize_team(direct["home_team"]), _normalize_team(direct["away_team"])) == (home, away)
