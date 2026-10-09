@@ -422,7 +422,16 @@ class LiveWeekRunner:
             raise RuntimeError('no unstarted games remain; prior reports preserved')
         readiness_fn=getattr(self.data,'context_readiness',None)
         if callable(readiness_fn):
-            context_health=dict(readiness_fn(schedule) or {})
+            # Historical games already underway are correctly skipped above.
+            # Match news-coverage requirements to the SAME remaining games
+            # ODIN actually forecast, never to already-started slate members.
+            import inspect
+            if 'active_game_ids' in inspect.signature(readiness_fn).parameters:
+                context_health=dict(readiness_fn(
+                    schedule,active_game_ids={game.game_id for game, _ in forecasts}
+                ) or {})
+            else:
+                context_health=dict(readiness_fn(schedule) or {})
             if not context_health.get('ready'):
                 failed=', '.join(k for k,v in (context_health.get('checks') or {}).items() if not v)
                 raise RuntimeError(f'pregame context contract failed; blocking pick publication ({failed})')
