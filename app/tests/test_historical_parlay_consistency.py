@@ -53,6 +53,22 @@ class HistoricalParlayConsistencyTests(unittest.TestCase):
         self.assertAlmostEqual(entry[3],w1*w2)
         self.assertAlmostEqual(entry[4],(w1+.04)*(w2+.1)-w1*w2)
 
+    def test_parlay_ranking_uses_calibrated_winner_probability(self):
+        weeks={(2023,1):[
+            (.95,"HIGH",.0,True,False),
+            (.58,"UNCALIBRATED_SECOND",.10,True,False),
+            (.55,"CALIBRATED_SECOND",.0,True,False),
+        ]}
+        rows=defaultdict(list)
+        slope=.55
+        self.assertGreater(.58,.55)
+        self.assertLess(conditional_calibration(.58,.10,slope),
+                        conditional_calibration(.55,0,slope))
+        _add_parlays(rows,weeks,slope)
+        self.assertEqual(len(rows["parlay_2"]),1)
+        probability=conditional_calibration(.95,0,slope)*conditional_calibration(.55,0,slope)
+        self.assertAlmostEqual(rows["parlay_2"][0][3], probability)
+
     def test_mixed_tie_and_loss_is_a_decisive_parlay_loss(self):
         rows=defaultdict(list)
         weeks={
