@@ -394,9 +394,38 @@ def _current_futures(report: dict, report_hash: str | None, stale_model: bool) -
         return {"valid":False,"status":"UNVERIFIABLE_SEASON_PROJECTION"}
 
 
-def _published_locks(report: dict) -> dict:
+def _get_engine_published_lock_source(report: dict, report_hash: str | None) -> dict | None:
+    """Historical last-good report: trust only the engine-derived signed lock artifact.
+
+    The engine can be temporarily unable to publish a new week because its
+    input evidence gates fail. Never bypass those gates or rewrite its old
+    forecast. Bootstrap locks only from the immutable last valid report.
+    """
+    embedded=report.get("lock_picks")
+    if isinstance(embedded,dict):
+        return embedded
+    if not report_hash:
+        return None
+    path=REPORTS/"current-lock-picks.json"
+    try:
+        artifact=json.loads(path.read_text(encoding="utf-8"))
+        if (
+            artifact.get("source")!="ODIN_ENGINE_PUBLISHED_REPORT_LOCKS"
+            or artifact.get("report_sha256")!=report_hash
+            or artifact.get("model_version")!=report.get("model_version")
+            or artifact.get("report_generated_at_utc")!=report.get("generated_at_utc")
+            or int(artifact.get("week") or -1)!=int(report.get("week") or -2)
+        ):
+            return None
+        locks=artifact.get("lock_picks")
+        return locks if isinstance(locks,dict) else None
+    except (OSError,ValueError,TypeError,json.JSONDecodeError):
+        return None
+
+
+def _published_locks(report: dict, report_hash: str | None = None) -> dict:
     """Only expose engine-published locks while every referenced leg is pregame."""
-    source=report.get("lock_picks")
+    source=_get_engine_published_lock_source(report,report_hash)
     if not isinstance(source,dict):
         return {"single":None,"parlay_2":None,"parlay_3":None}
     winners={str(p.get("pick_id")):p for p in (report.get("model_picks") or []) if isinstance(p,dict)}
@@ -517,7 +546,7 @@ def snapshot() -> dict:
             "avoid_count": len(report.get("avoid_game_ids") or []),
             "singles": singles,
             "parlays": parlays,
-            "lock_picks": _published_locks(report) if not stale_model else {"single":None,"parlay_2":None,"parlay_3":None},
+            "lock_picks": _published_locks(report,report_hash) if not stale_model else {"single":None,"parlay_2":None,"parlay_3":None},
         },
     }
 
