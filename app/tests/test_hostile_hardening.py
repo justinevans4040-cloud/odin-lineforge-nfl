@@ -95,15 +95,22 @@ def test_report_cannot_claim_a_different_week_game(tmp_path):
 def test_optimizer_validation_weeks_are_disjoint(tmp_path):
     db,reports=initialize(tmp_path)
     with db.transaction() as con:
-        for w in range(1,11):
+        for w in range(1,19):
             for i in range(8):
                 ident=f"p_{w}_{i}"
+                gid=f"g_{w}_{i}"
+                con.execute(
+                    "INSERT INTO games VALUES(?,?,?,?,?,?,?)",
+                    (gid,w,2025,f"2025-09-{w:02d}T20:00:00Z",
+                     "BUF","NYJ",""))
                 con.execute("""INSERT INTO published_predictions
                  (pick_id,season,week,game_id,category,report_generated_at,kickoff_at,
                  model_version,selection_json,price_american,fair_probability,source_file,created_at)
                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                  (ident,2025,w,f"g_{w}_{i}","h2h",f"2025-09-{w:02d}T12:00:00Z",
-                  f"2025-09-{w:02d}T20:00:00Z","test","{}",-110,0.6,"fixture",
+                  f"2025-09-{w:02d}T20:00:00Z","test",
+                  json.dumps({"selection":"BUF","line":None,"push_probability":0.0}),
+                  -110,0.6,"fixture",
                   "2025-09-01T00:00:00Z"))
                 con.execute("INSERT INTO prediction_grades VALUES (?,?,?,?,?)",
                             (ident,"WIN" if i < 4 else "LOSS",
