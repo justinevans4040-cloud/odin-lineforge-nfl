@@ -1,5 +1,6 @@
 """Production-vs-historical parlay selection and push semantics."""
 import unittest
+from collections import defaultdict
 
 from odin_nfl.research_calibration import (
     _market_rows, _add_parlays, _brier, conditional_calibration
@@ -53,7 +54,7 @@ class HistoricalParlayConsistencyTests(unittest.TestCase):
         self.assertAlmostEqual(entry[4],(w1+.04)*(w2+.1)-w1*w2)
 
     def test_mixed_tie_and_loss_is_a_decisive_parlay_loss(self):
-        rows={}
+        rows=defaultdict(list)
         weeks={
             (2023,1):[(.7,"TIED_GAME",.02,False,True),
                       (.65,"LOST_GAME",.05,False,False)],
