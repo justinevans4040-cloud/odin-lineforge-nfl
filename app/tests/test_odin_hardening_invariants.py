@@ -1,5 +1,6 @@
 """Adversarial invariants for live NFL chronology, provenance and probability mass."""
 from datetime import date
+import json
 import unittest
 
 from odin_nfl.betting_optimizer import calibrate_market_side_probability
@@ -36,6 +37,24 @@ class HardeningCoreTests(unittest.TestCase):
         self.assertIsNone(_resolve_game_id(DB(),row))
         row.pop("game_type")
         self.assertEqual(_resolve_game_id(DB(),row),"G")
+
+    def test_distinct_game_custom_parlays_reuse_published_calibrated_fair(self):
+        from odin_nfl.custom_parlay import _quote_rows
+        def row(gid,sim,quoted):
+            return dict(game_id=gid,forecast_id="f:"+gid,
+                home_team="HOME",away_team="AWAY",selection="HOME",
+                market_type="h2h",line=None,
+                fair_probability=quoted,
+                simulation_json=json.dumps(sim))
+        a=row("g1",{"margin_samples":[1]*9+[0],"total_samples":[45]*10},.85)
+        b=row("g2",{"margin_samples":[1]*8+[-1]*2,"total_samples":[45]*10},.72)
+        result=_quote_rows([a,b])
+        self.assertAlmostEqual(result["joint_probability"],.85*.72)
+        self.assertAlmostEqual(result["push_probability"],(.85+.1)*.72-.85*.72)
+        other=dict(a,market_type="spreads",line=-2.5,
+                   fair_probability=.54)
+        with self.assertRaisesRegex(ValueError,"correlation unavailable"):
+            _quote_rows([a,other])
 
     def test_complementary_market_probability_never_creates_extra_mass(self):
         for push in (0.0,.02,.10):
