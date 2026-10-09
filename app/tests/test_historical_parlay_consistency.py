@@ -1,0 +1,57 @@
+"""Production-vs-historical parlay selection and push semantics."""
+import unittest
+
+from odin_nfl.research_calibration import (
+    _market_rows, _add_parlays, _brier, conditional_calibration
+)
+
+
+class HistoricalParlayConsistencyTests(unittest.TestCase):
+    def make_games(self):
+        # Home .49, tie .04, away .47: ODIN production picks AWAY,
+        # rather than the numerically larger .49 HOME chance.
+        return {
+            "2023_01_HOME_AWAY": (
+                2023, 1, sorted([-1]*47+[0]*4+[1]*49),
+                sorted([42]*100), -7, 42,
+            ),
+            "2023_01_OTHER_RIVAL": (
+                2023, 1, sorted([-1]*10+[0]*10+[1]*80),
+                sorted([45]*100), 10, 45,
+            ),
+        }
+
+    def test_winner_side_matches_live_half_threshold(self):
+        rows, weeks = _market_rows(self.make_games())
+        entries = {game_id: (p,push,correct) for p,game_id,push,correct,actual_push in weeks[(2023,1)]}
+        win,push,correct=entries["2023_01_HOME_AWAY"]
+        self.assertAlmostEqual(win, .47)
+        self.assertAlmostEqual(push, .04)
+        self.assertTrue(correct)  # Away won; production picked away.
+        self.assertEqual(len(rows["h2h"]), 2)
+
+    def test_parlay_push_matches_live_product_before_brier(self):
+        rows, weeks = _market_rows(self.make_games())
+        _add_parlays(rows, weeks, 1.0)
+        entry = rows["parlay_2"][0]
+        joint, joint_push, actual = entry[3], entry[4], entry[5]
+        self.assertAlmostEqual(joint, .8*.47)
+        self.assertAlmostEqual(joint_push, (.8+.1)*(.47+.04)-joint)
+        self.assertEqual(actual, 1)
+        self.assertGreater(joint_push, 0)
+        self.assertLessEqual(joint+joint_push, 1)
+        # Held-out Brier is conditional on win/loss, as live calibration is.
+        self.assertAlmostEqual(_brier([entry], 1.0), (joint/(1-joint_push)-1)**2)
+
+    def test_slope_adjustment_preserves_cross_game_push_mass(self):
+        rows, weeks = _market_rows(self.make_games())
+        _add_parlays(rows, weeks, .85)
+        entry=rows["parlay_2"][0]
+        w1=conditional_calibration(.47,.04,.85)
+        w2=conditional_calibration(.8,.1,.85)
+        self.assertAlmostEqual(entry[3],w1*w2)
+        self.assertAlmostEqual(entry[4],(w1+.04)*(w2+.1)-w1*w2)
+
+
+if __name__ == "__main__":
+    unittest.main()
