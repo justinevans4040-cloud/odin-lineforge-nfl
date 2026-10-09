@@ -219,6 +219,9 @@ def build_weekly_report(
     )
 
     data = {
+        # New pregame publications record the at-risk push mass in the
+        # immutable prediction ledger, without rewriting legacy pick IDs.
+        'ledger_schema_version':2,
         'week':week,
         'season_type':(season_type or 'REG').upper(),
         'generated_at_utc':now_utc.isoformat().replace('+00:00','Z'),
