@@ -46,6 +46,22 @@ def calibrate_market_probability(probability, push_probability=0, parameters=Non
     )
 
 
+
+def calibrate_market_side_probability(probability, push_probability=0,
+                                      parameters=None, *, opposing=False):
+    """Calibrate canonical sides and derive their complementary opposites.
+
+    A learned log-odds offset may shift the home/over side, but must NEVER
+    increase both mutually-exclusive selection probabilities at once.
+    """
+    if not opposing:
+        return calibrate_market_probability(probability,push_probability,parameters)
+    at_risk=1.0-float(push_probability)
+    canonical=at_risk-float(probability)
+    calibrated=calibrate_market_probability(canonical,push_probability,parameters)
+    return max(0.0,min(at_risk,at_risk-calibrated))
+
+
 def fair_for_market(db, kind, probability, push_probability=0):
     if kind not in CATEGORIES:
         return probability
