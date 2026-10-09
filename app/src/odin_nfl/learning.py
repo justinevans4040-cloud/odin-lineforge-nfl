@@ -431,8 +431,10 @@ class AdaptiveFactorTrainer(CandidateTrainer):
             "fs.observed_at AS feature_observed_at,s.settled_at "
             "FROM core_forecasts cf JOIN games g ON g.game_id=cf.game_id "
             "JOIN feature_snapshots fs ON fs.feature_snapshot_id=cf.feature_snapshot_id "
+            "JOIN game_metadata gm ON gm.game_id=g.game_id "
             "JOIN settlements s ON s.game_id=g.game_id "
-            "WHERE g.season>=2026 AND cf.model_version=? AND s.settled_at>?",
+            "WHERE g.season>=2026 AND gm.season_type='REG' "
+            "AND cf.model_version=? AND s.settled_at>?",
             (version, str(incumbent["created_at"])),
         )
         return len({
