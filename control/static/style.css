@@ -146,7 +146,6 @@ footer{position:static;margin-top:24px}
 .sb-team-probabilities span{color:#d3e7da;font-weight:800}
 .sb-team-probabilities strong{color:#baf9ae}
 .future-provenance{font-size:12px;color:#adccb8;line-height:1.6;margin:16px 0 8px}
-.future-warning{background:#301f12;border-left:3px solid #e3aa5e;padding:10px 12px;color:#ffdfad;font-weight:650;line-height:1.55;font-size:12px}
 .weekly-header{font-size:15px;margin:18px 0 10px;color:#e6f9e8}
 .weekly-verification{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .weekly-verification>div{border:1px solid #2b4b3a;border-radius:10px;padding:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#0a1810}
