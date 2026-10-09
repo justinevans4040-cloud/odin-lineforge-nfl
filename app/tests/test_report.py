@@ -51,3 +51,22 @@ def test_report_publishes_every_odin_single_without_making_the_book_the_pick():
     assert all(isinstance(pick['odin_fair_american'],int) for pick in report.data['straight_picks'])
     for forbidden in ('Sportsbook', 'no-vig', 'Best observed', 'Ticket EV', 'fair odds'):
         assert forbidden.lower() not in report.text.lower()
+
+
+def test_report_embeds_three_lock_selections_from_same_odin_math():
+    from datetime import datetime,timezone,timedelta
+    when=(datetime.now(timezone.utc)+timedelta(days=3)).isoformat().replace("+00:00","Z")
+    games=[Game(f'g{i}',5,2026,when,f'H{i}',f'A{i}') for i in range(1,5)]
+    forecasts=[(g,fc(i,p=.7-(i-1)*.02)) for i,g in enumerate(games,1)]
+    report=build_weekly_report(5,forecasts,[],{})
+    locks=report.data["lock_picks"]
+    assert locks["single"]["selection"]==report.data["model_picks"][0]["selection"]
+    assert locks["single"]["odin_probability"]==report.data["model_picks"][0]["win_probability"]
+    for n in (2,3):
+        key=f"parlay_{n}"
+        assert locks[key]["odin_probability"]==report.data["parlays"][str(n)]["odin_probability"]
+        assert locks[key]["odin_odds"]==report.data["parlays"][str(n)]["odin_odds"]
+        assert [leg["pick_id"] for leg in locks[key]["legs"]]==[
+            leg["pick_id"] for leg in report.data["parlays"][str(n)]["legs"]
+        ]
+

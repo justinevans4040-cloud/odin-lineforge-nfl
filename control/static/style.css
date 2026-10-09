@@ -155,3 +155,26 @@ footer{position:static;margin-top:24px}
 @media(max-width:750px){.sb-team-probabilities{grid-template-columns:repeat(2,minmax(0,1fr))}.weekly-verification{grid-template-columns:1fr}.superbowl-live{padding:17px}}
 
 
+
+/* Only ODIN-published STRONG MODEL PICK positions can populate this section. */
+.odin-locks{margin:19px 0;padding:20px;border:1px solid #477a56;border-radius:18px;background:linear-gradient(145deg,#12251b,#080f0c)}
+.odin-locks-header{display:flex;align-items:center;justify-content:space-between;gap:10px 20px;flex-wrap:wrap}
+.odin-locks h2{font-size:clamp(25px,4vw,35px);margin:4px 0 12px}
+.odin-locks-source{border:1px solid #3f7352;border-radius:999px;padding:7px 11px;color:#c6eccc;font-size:10px;letter-spacing:.1em;font-weight:850}
+.odin-lock-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.odin-lock-card{min-width:0;border:1px solid #38664c;border-radius:13px;background:#07150e;padding:17px;display:flex;flex-direction:column}
+.odin-lock-card h3{font-size:15px;color:#bcff9c;letter-spacing:.045em;margin:0 0 16px}
+.odin-lock-legs{padding:0;margin:0 0 16px;list-style:none;flex:1}
+.odin-lock-legs li{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid #294333;line-height:1.4;font-size:12px}
+.odin-lock-legs li:last-child{border-bottom:0}
+.odin-lock-legs strong{color:#f5fff4}
+.odin-lock-legs b{white-space:nowrap;color:#bdf59e}
+.odin-lock-stats{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.odin-lock-stats>div{border-radius:9px;padding:10px;background:#10241a}
+.odin-lock-stats small{display:block;font-size:10px;color:#a6bead}
+.odin-lock-stats strong{display:block;font-size:22px;color:#ecfff4;margin-top:4px}
+.odin-lock-card.unavailable{opacity:.65;border-color:#2d4a37}
+.odin-lock-card.unavailable p,.odin-lock-empty{color:#a6bbaa;font-size:12px;line-height:1.6}
+.odin-lock-note{font-size:11px;color:#afc4b5;margin:15px 0 0;line-height:1.65}
+@media(max-width:920px){.odin-lock-grid{grid-template-columns:1fr}.odin-lock-card{padding:15px}.odin-locks{padding:16px}}
+

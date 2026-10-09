@@ -116,7 +116,7 @@ def test_public_facade_removes_internal_service_and_report_metadata():
     assert payload["service"] == {"active":False,"state":"ready","result":"success"}
     assert set(payload["report"]) == {
         "generated_at_utc","generated_at_local","simulations_per_game","season_type",
-        "week","game_count","avoid_count","singles","parlays",
+        "week","game_count","avoid_count","singles","parlays","lock_picks",
         "report_id","model_id","source","betting_calibration",
         "learning_applied","performance","season_outlook","source_version_match","odds_snapshot_at",
     }
@@ -600,3 +600,73 @@ def test_unrequested_odds_warning_card_is_absent():
     assert ".odds-evidence-banner" not in style
     assert 'id="superbowlLiveTitle"' in html
     assert 'id="runButton"' in html or "RUN NFL ENGINE" in html
+
+
+def test_odin_locks_are_engine_published_and_expire_at_kickoff():
+    from odin_control import _published_locks
+    from datetime import datetime, timezone, timedelta
+    future=(datetime.now(timezone.utc)+timedelta(days=3)).isoformat().replace("+00:00","Z")
+    past=(datetime.now(timezone.utc)-timedelta(hours=1)).isoformat().replace("+00:00","Z")
+    source=[{
+        "pick_id":f"model:2026_05_g{i}:winner","game_id":f"2026_05_g{i}",
+        "selection":f"T{i}","win_probability":probability,
+        "confidence":"STRONG MODEL PICK",
+    } for i,probability in enumerate([.71,.66,.63],1)]
+    legs=[{"pick_id":x["pick_id"],"game_id":x["game_id"],
+           "selection":x["selection"],"odin_probability":x["win_probability"],
+           "kickoff_at_utc":future} for x in source]
+    ticket=lambda n:{"legs":legs[:n],"odin_probability":.4 if n==2 else .3}
+    report={
+        "model_picks":source,
+        "parlays":{"2":{"legs":[{"pick_id":x["pick_id"]} for x in legs[:2]],"odin_probability":.4},
+                   "3":{"legs":[{"pick_id":x["pick_id"]} for x in legs],"odin_probability":.3}},
+        "lock_picks":{"single":legs[0],"parlay_2":ticket(2),"parlay_3":ticket(3)},
+    }
+    good=_published_locks(report)
+    assert good["single"] and good["parlay_2"] and good["parlay_3"]
+    report["lock_picks"]["single"]=dict(legs[0],kickoff_at_utc=past)
+    assert _published_locks(report)["single"] is None
+    report["lock_picks"]["parlay_3"]=dict(ticket(3),legs=[*legs[:2],dict(legs[2],kickoff_at_utc=past)])
+    assert _published_locks(report)["parlay_3"] is None
+    report["lock_picks"]["parlay_2"]["odin_probability"]=.9
+    assert _published_locks(report)["parlay_2"] is None
+
+
+def test_lock_section_only_renders_engine_values_with_no_new_betting_math():
+    from pathlib import Path
+    root=Path(__file__).parent
+    page=(root/"static/index.html").read_text()
+    js=(root/"static/app.js").read_text()
+    assert 'id="odinLocksTitle"' in page
+    assert 'id="odinLockCards"' in page
+    assert "LOCK 2-PICK PARLAY" in js and "LOCK 3-PICK PARLAY" in js
+    assert "renderLockPicks(verified ? report.lock_picks : null)" in js
+    assert "renderLockPicks(null)" in js
+    assert "STRONG MODEL PICK" not in js
+    assert "Lock denotes ODIN" not in page  # exact uppercase heading, explanatory prose deliberately not falsely guarantees
+
+
+def test_public_api_includes_odin_published_locks_without_new_math():
+    from odin_public import public_status_payload
+    locks={"single":{"selection":"NE","odin_probability":.71},"parlay_2":None,"parlay_3":None}
+    exposed=public_status_payload({"ok":True,"report":{"singles":[],"lock_picks":locks}})
+    assert exposed["report"]["lock_picks"]==locks
+
+
+def test_legacy_report_locks_are_attached_only_to_its_exact_sha256(monkeypatch,tmp_path):
+    from odin_control import _get_engine_published_lock_source
+    import odin_control
+    monkeypatch.setattr(odin_control,"REPORTS",tmp_path)
+    report={"model_version":"core+odin-adaptive","week":5,
+            "generated_at_utc":"2026-10-08T23:08:38Z"}
+    bundle={"source":"ODIN_ENGINE_PUBLISHED_REPORT_LOCKS",
+            "report_sha256":"correct-hash","model_version":report["model_version"],
+            "report_generated_at_utc":report["generated_at_utc"],"week":5,
+            "lock_picks":{"single":{"selection":"NE"},"parlay_2":None,"parlay_3":None}}
+    (tmp_path/"current-lock-picks.json").write_text(json.dumps(bundle))
+    assert _get_engine_published_lock_source(report,"correct-hash")["single"]["selection"]=="NE"
+    assert _get_engine_published_lock_source(report,"other-hash") is None
+    assert _get_engine_published_lock_source(dict(report,model_version="new-model"),"correct-hash") is None
+    assert _get_engine_published_lock_source(report,None) is None
+    assert _get_engine_published_lock_source(dict(report,lock_picks={"single":None}),"other-hash")=={"single":None}
+

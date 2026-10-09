@@ -15,6 +15,7 @@ from .parlays import ParlayTicket
 from .publish_guard import parlay_publishable
 from .custom_parlay import fair_american
 from .betting_optimizer import calibrate
+from .lock_picks import select_lock_picks
 
 
 @dataclass(frozen=True)
@@ -200,6 +201,13 @@ def build_weekly_report(
             'odin_odds':odin_odds,
         }
 
+    lock_picks = select_lock_picks(
+        model_picks,
+        parlay_data,
+        {game.game_id: game.commence_time for game, _ in forecasts},
+        generated_at_utc=now_utc.isoformat().replace('+00:00', 'Z'),
+    )
+
     data = {
         'week':week,
         'season_type':(season_type or 'REG').upper(),
@@ -250,6 +258,7 @@ def build_weekly_report(
             } for n,ticket in parlays.items()
         },
         'parlays':parlay_data,
+        'lock_picks':lock_picks,
     }
     return WeeklyReport(week,'\n'.join(lines),data)
 

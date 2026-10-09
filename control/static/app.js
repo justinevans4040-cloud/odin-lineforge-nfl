@@ -285,6 +285,42 @@ function parlayCard(p, index) {
   return `<article class="card"><h3>${esc(label)}</h3><dl><div><dt>Legs</dt><dd>${legs.length}</dd></div><div><dt>ODIN probability</dt><dd>${esc(pct(prob))}</dd></div><div><dt>ODIN odds</dt><dd>${odinAmerican > 0 ? "+" : ""}${esc(Number.isFinite(odinAmerican) ? odinAmerican : "—")}</dd></div></dl><p>${legs.map(x => esc(value(x,["selection","pick","label"],JSON.stringify(x)))).join(" · ")}</p>${calculatorMarkup(`published:${index}`, odinAmerican)}</article>`;
 }
 
+function renderLockPicks(lockData) {
+  const container = $("odinLockCards");
+  if (!container) return;
+  const content = lockData && typeof lockData === "object" ? lockData : {};
+  const specs = [
+    ["LOCK SINGLE", content.single, 1],
+    ["LOCK 2-PICK PARLAY", content.parlay_2, 2],
+    ["LOCK 3-PICK PARLAY", content.parlay_3, 3],
+  ];
+  container.innerHTML = specs.map(([title, selected, count]) => {
+    if (!selected) {
+      return `<article class="odin-lock-card unavailable"><h3>${esc(title)}</h3><p>ODIN has no qualifying pregame lock for this selection.</p></article>`;
+    }
+    const legs = count === 1 ? [selected] : (Array.isArray(selected.legs) ? selected.legs : []);
+    if (legs.length !== count) {
+      return `<article class="odin-lock-card unavailable"><h3>${esc(title)}</h3><p>ODIN has no verified lock selection available.</p></article>`;
+    }
+    const percentage = pct(selected.odin_probability);
+    const price = sourceNumber(selected.odin_odds);
+    const fairOdds = Number.isFinite(price) ? (price > 0 ? "+" : "") + price : "?";
+    const list = legs.map(leg => `
+      <li>
+        <span>${esc(leg.away)} @ ${esc(leg.home)} ? <strong>${esc(leg.selection)} to win</strong></span>
+        <b>${esc(pct(leg.odin_probability))}</b>
+      </li>`).join("");
+    return `<article class="odin-lock-card">
+      <h3>${esc(title)}</h3>
+      <ul class="odin-lock-legs">${list}</ul>
+      <div class="odin-lock-stats">
+        <div><small>ODIN PROBABILITY</small><strong>${esc(percentage)}</strong></div>
+        <div><small>ODIN ODDS</small><strong>${esc(fairOdds)}</strong></div>
+      </div>
+    </article>`;
+  }).join("");
+}
+
 function renderSeasonOutlook(outlook) {
   if (!outlook || outlook.valid !== true) {
     $("sbStatus").textContent = outlook && outlook.status ? String(outlook.status).replaceAll("_", " ") : "AWAITING ODIN SEASON SIMULATION";
@@ -371,6 +407,7 @@ async function refresh() {
     $("learningState").textContent = report.learning_applied === true ? "ADAPTIVE MODEL ACTIVE" : "BASE MODEL";
     $("betCalibration").textContent = report.betting_calibration || "UNVERIFIED";
     $("sourceOddsTime").textContent = prettyTime(report.odds_snapshot_at);
+    renderLockPicks(verified ? report.lock_picks : null);
     renderPerformance(report.performance);
     renderSeasonOutlook(report.season_outlook);
     $("guideSims").textContent = report.simulations_per_game ? Number(report.simulations_per_game).toLocaleString() : "a published number of";
@@ -406,6 +443,7 @@ async function refresh() {
     customParlayRequest++;
     $("engineState").textContent = "CONNECTION LOST";
     $("sourceMatch").textContent = "ICHABOD CONNECTION FAILED";
+    renderLockPicks(null);
     renderPerformance(null);
     renderSeasonOutlook(null);
     $("singleCount").textContent = "0";
