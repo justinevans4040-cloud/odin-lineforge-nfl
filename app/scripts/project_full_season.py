@@ -59,7 +59,7 @@ def load_schedule(path, now):
         raise RuntimeError("A completed regular-season game is unverified; projection withheld")
     return sorted(records,key=lambda x:(x["week"],x["kickoff"],x["game_id"])),sha(raw)
 
-def load_states(con, now, current_week):
+def load_states(con, now, current_week, directional_states):
     from odin_nfl.feature_builder import TeamState
     all_rows=con.execute(
       "SELECT g.home_team,g.away_team,fs.values_json,fs.observed_at,g.week "
@@ -87,8 +87,12 @@ def load_states(con, now, current_week):
                 pressure=vals.get(f"pressure_matchup_{other_position}")
                 if pressure is not None and "ol_continuity" not in kwargs:
                     kwargs["pressure_rate"]=max(-1.5,min(1.5,-float(pressure)))
-            kwargs.setdefault("pace",float(vals.get("pace",0.0)))
-            kwargs.setdefault("explosive_rate",float(vals.get("explosive_scoring",0.0)))
+            if team not in directional_states:
+                raise RuntimeError("Missing authoritative directional pace state: "+team)
+            # 'pace' and 'explosive_scoring' in matchup snapshots are
+            # TWO-TEAM averages, not directional team inputs.
+            kwargs["pace"]=float(directional_states[team].pace)
+            kwargs.setdefault("explosive_rate",float(directional_states[team].explosive_rate))
             states[team]=TeamState(**kwargs)
             origins[team]={"snapshot_week":int(row["week"]),"observed_at":row["observed_at"],
                            "game":str(row["away_team"])+"@"+str(row["home_team"])}
@@ -350,7 +354,19 @@ def main(argv=None):
     active=ModelRegistry(Database(db)).active_model()
     assert getattr(active,"version","") == report["model_version"],"Week 5 model no longer active; rerun Week 5 first"
     if iso_time(report["generated_at_utc"])>start:raise RuntimeError("Future-dated weekly publication")
-    states,origins=load_states(con,start,int(publication["week"]))
+    from odin_nfl.offline_cache import LocalFootballCache
+    cache_path=root/"data"/"offline-cache"/"team-states-2026.json"
+    cached=json.loads(cache_path.read_text(encoding="utf-8"))
+    state_stamp=iso_time(cached["generated_at_utc"])
+    if state_stamp>iso_time(report["generated_at_utc"]):
+        raise RuntimeError("Directional team state cache was created after the published model forecast")
+    directional,personnel,coverage=LocalFootballCache(cache_path.parent).load_team_states(2026)
+    if set(directional)!=set(ALL):
+        raise RuntimeError("Incomplete ODIN team directional state source")
+    states,origins=load_states(con,start,int(publication["week"]),directional)
+    for origin in origins.values():
+        origin["directional_pace_source"]="ODIN_CACHED_TEAM_STATE_2026"
+    directional_cache_sha256=sha(cache_path.read_bytes())
     print("PREPARED","MODEL",active.version,"ESPN_GAMES",len(schedule),"FINALS",sum(x["status"]=="STATUS_FINAL" for x in schedule),flush=True)
     probs=model_probabilities(con,active,schedule,states,report,start,draws=ns.draws_per_future_game)
     result=sim(schedule,probs,ns.simulations,ns.seed,states)
@@ -365,6 +381,7 @@ def main(argv=None):
       "source_schedule_verified_count":len(schedule),
       "espn_final_scores_crosschecked_with_odin":verified_finals,
       "future_regular_games":sum(x["status"]!="STATUS_FINAL" for x in schedule),"team_snapshots":origins,
+      "directional_team_state_sha256":directional_cache_sha256,
       "future_game_win_probability_model":"ODIN active core model + original calibrated score distribution",
       "draws_per_unplayed_game":ns.draws_per_future_game,
       "current_week_uses_existing_odin_simulation_draws":report.get("simulations_per_game"),
