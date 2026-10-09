@@ -371,14 +371,6 @@ async function refresh() {
     $("learningState").textContent = report.learning_applied === true ? "ADAPTIVE MODEL ACTIVE" : "BASE MODEL";
     $("betCalibration").textContent = report.betting_calibration || "UNVERIFIED";
     $("sourceOddsTime").textContent = prettyTime(report.odds_snapshot_at);
-    const quoteTime = Date.parse(report.odds_snapshot_at || "");
-    const ageMinutes = Number.isFinite(quoteTime) ? Math.max(0, Math.round((Date.now() - quoteTime) / 60000)) : null;
-    const stale = ageMinutes === null || ageMinutes > 15;
-    $("oddsEvidenceState").textContent = stale ? "QUOTE PRICES ARE STALE / UNVERIFIED" : "RECENT QUOTES; EXECUTABILITY UNVERIFIED";
-    $("oddsEvidenceDetails").textContent = (ageMinutes === null
-      ? "Price timestamp not available."
-      : "Last captured sportsbook snapshot: " + ageMinutes + " minutes ago. ") +
-      "ODIN probabilities and EV are model estimates. Bookmaker prices, limits, eligibility, line movement and bet acceptance have NOT been independently verified. Check the actual betting slip before relying on any quoted return.";
     renderPerformance(report.performance);
     renderSeasonOutlook(report.season_outlook);
     $("guideSims").textContent = report.simulations_per_game ? Number(report.simulations_per_game).toLocaleString() : "a published number of";
@@ -414,7 +406,6 @@ async function refresh() {
     customParlayRequest++;
     $("engineState").textContent = "CONNECTION LOST";
     $("sourceMatch").textContent = "ICHABOD CONNECTION FAILED";
-    $("oddsEvidenceState").textContent = "CURRENT QUOTE PRICES UNAVAILABLE";
     renderPerformance(null);
     renderSeasonOutlook(null);
     $("singleCount").textContent = "0";
