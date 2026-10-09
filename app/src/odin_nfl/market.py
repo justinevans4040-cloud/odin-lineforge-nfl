@@ -10,7 +10,7 @@ from typing import Iterable
 from .db import Database
 from .domain import MarketQuote, american_to_decimal, american_to_probability, canonical_json, remove_vig, sha256_json
 from .core import CoreForecast
-from .betting_optimizer import active_parameters, calibrate
+from .betting_optimizer import active_parameters, calibrate_market_probability
 from .temporal import as_utc
 
 
@@ -191,9 +191,7 @@ class MarketEvaluator:
                                VALUES(?,?,?,?,?,?,?,?,?)''',
                             (qid,q.game_id,q.market_type,q.selection,q.sportsbook,q.price_american,q.line,q.observed_at,q.source))
                 fair,push = self._fair(forecast,q,str(game['home_team']),str(game['away_team']))
-                if q.market_type in policy:
-                    live_share=max(1e-12,1.0-push)
-                    fair=calibrate(fair/live_share, policy[q.market_type]['log_odds_offset'])*live_share
+                fair=calibrate_market_probability(fair,push,policy.get(q.market_type))
                 market_p = no_vig.get(qid)
                 edge = fair-market_p if market_p is not None else None
                 decimal = american_to_decimal(q.price_american)
