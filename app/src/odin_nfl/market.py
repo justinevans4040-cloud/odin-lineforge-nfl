@@ -10,7 +10,7 @@ from typing import Iterable
 from .db import Database
 from .domain import MarketQuote, american_to_decimal, american_to_probability, canonical_json, remove_vig, sha256_json
 from .core import CoreForecast
-from .betting_optimizer import active_parameters, calibrate_market_probability
+from .betting_optimizer import active_parameters, calibrate_market_side_probability
 from .temporal import as_utc
 
 
@@ -196,12 +196,8 @@ class MarketEvaluator:
                 opposite=(q.market_type in ('h2h','spreads') and
                           q.selection==str(game['away_team'])) or (
                           q.market_type=='totals' and q.selection.lower()=='under')
-                if opposite:
-                    at_risk=1.0-push
-                    fair=at_risk-calibrate_market_probability(
-                        at_risk-fair,push,policy.get(q.market_type))
-                else:
-                    fair=calibrate_market_probability(fair,push,policy.get(q.market_type))
+                fair=calibrate_market_side_probability(
+                    fair,push,policy.get(q.market_type),opposing=opposite)
                 market_p = no_vig.get(qid)
                 edge = fair-market_p if market_p is not None else None
                 decimal = american_to_decimal(q.price_american)
