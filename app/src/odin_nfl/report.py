@@ -129,8 +129,11 @@ def build_weekly_report(
         predicted = game.home_team if forecast.home_win_probability >= .5 else game.away_team
         win_p_raw = (forecast.home_win_probability if predicted == game.home_team
                      else 1-forecast.home_win_probability-forecast.simulation.push_probability)
-        win_p = calibrate_market_probability(
-            win_p_raw,forecast.simulation.push_probability,(betting_policy or {}).get('h2h'))
+        push=forecast.simulation.push_probability
+        calibrated_home=calibrate_market_probability(
+            forecast.home_win_probability,push,(betting_policy or {}).get('h2h'))
+        win_p=(calibrated_home if predicted==game.home_team
+               else max(0.0,1.0-push-calibrated_home))
         fair_spread = -forecast.expected_margin if predicted == game.home_team else forecast.expected_margin
         confidence = 'STRONG MODEL PICK' if win_p >= .62 else 'MODEL PICK' if win_p >= .56 else 'LOW-CONFIDENCE PICK'
         lines.append(
