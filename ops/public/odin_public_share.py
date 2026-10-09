@@ -59,25 +59,12 @@ def public_status_payload(payload: dict) -> dict:
     clean_report = {
         key: report.get(key)
         for key in (
-            "generated_at_utc",
-            "generated_at_local",
-            "simulations_per_game",
             "season_type",
             "week",
-            "game_count",
-            "avoid_count",
             "parlays",
             "lock_picks",
             "report_id",
-            "model_version",
-            "model_id",
-            "source",
-            "betting_calibration",
-            "learning_applied",
-            "performance",
-            "season_outlook",
             "source_version_match",
-            "odds_snapshot_at",
         )
     }
     clean_report["singles"] = singles
@@ -123,6 +110,96 @@ def _mirror_js_without_controls(script: str) -> str:
     if "/api/run" in script or '$("run")' in script or "runEngine" in script:
         raise ValueError("ODIN engine control remains in public javascript")
     return script
+
+
+def _picks_only_html(html: str) -> str:
+    """Exact ODIN pick cards, with all non-pick dashboard content removed."""
+    def remove_between(body: str, begin: str, end: str) -> str:
+        if body.count(begin)!=1:
+            raise ValueError("ODIN markup changed; public view withheld")
+        start=body.index(begin)
+        stop=body.index(end,start)
+        return body[:start]+body[stop:]
+
+    html=remove_between(html,'      <div class="telemetry">','    </header>')
+    html=remove_between(html,'      <section class="hero">','      <section class="odin-locks"')
+    html=remove_between(html,'      <section class="season-outlook live-integrity"','      <nav class="tabs">')
+    tab='<button data-tab="guide">HOW IT WORKS</button>'
+    if html.count(tab)!=1:
+        raise ValueError("ODIN guide tab changed")
+    html=html.replace(tab,"")
+    html=remove_between(html,'      <section id="guide" class="view guide">','    </main>')
+    before='    <main>\n'
+    if html.count(before)!=1:
+        raise ValueError("ODIN main element changed")
+    html=html.replace(before,before+'      <h1 class="public-picks-heading">ODIN PICKS <span id="publicPickWeek"></span></h1>\n',1)
+    for forbidden in ("Engine Verification", "Bet calibration", "Super Bowl LXI Projection",
+                      "Win / Loss Ledger", "HOW IT WORKS", "RUN NFL ENGINE"):
+        if forbidden in html:
+            raise ValueError("non-pick content exposed: "+forbidden)
+    return html
+
+
+def _picks_only_js(script: str) -> str:
+    def replace_once(old: str, new: str) -> None:
+        nonlocal script
+        if script.count(old)!=1:
+            raise ValueError("ODIN pick renderer changed; public view withheld: "+old[:55])
+        script=script.replace(old,new,1)
+
+    replace_once('function betRow(p, index) {', "function odinOutcome(p, fallback = null) {\n  const win = sourceNumber(p?.odin_probability ?? p?.model_probability ?? p?.win_probability ?? p?.probability);\n  const push = sourceNumber(p?.push_probability ?? fallback?.push_probability);\n  if (!Number.isFinite(win) || win < 0 || win > 1) return {win: NaN, loss: NaN, push: NaN};\n  if (!Number.isFinite(push) || push < 0 || push > 1 || win + push > 1.000001)\n    return {win, loss: NaN, push: NaN};\n  return {win, loss: Math.max(0, 1 - win - push), push};\n}\nfunction odinOutcomeCells(p, fallback = null) {\n  const result = odinOutcome(p, fallback);\n  return `<div><dt>WIN</dt><dd>${esc(pct(result.win))}</dd></div><div><dt>LOSS</dt><dd>${esc(pct(result.loss))}</dd></div>${Number.isFinite(result.push) && result.push > 0 ? `<div><dt>PUSH</dt><dd>${esc(pct(result.push))}</dd></div>` : \"\"}`;\n}\nfunction odinLockOutcome(p, fallback = null) {\n  const result = odinOutcome(p, fallback);\n  return `<div><small>WIN</small><strong>${esc(pct(result.win))}</strong></div><div><small>LOSS</small><strong>${esc(pct(result.loss))}</strong></div>${Number.isFinite(result.push) && result.push > 0 ? `<div><small>PUSH</small><strong>${esc(pct(result.push))}</strong></div>` : \"\"}`;\n}\n\n" + 'function betRow(p, index) {')
+
+    prob_label='<div><dt>ODIN probability</dt><dd>${esc(pct(prob))}</dd></div>'
+    if script.count(prob_label)!=2:
+        raise ValueError("ODIN bet/parlay layouts changed")
+    script=script.replace(prob_label,'${odinOutcomeCells(p)}')
+    replace_once('<div><small>ODIN PROBABILITY</small><strong>${esc(pct(item.odin_probability))}</strong></div>',
+                 '${odinLockOutcome(item)}')
+    replace_once('<div><small>ODIN PROBABILITY</small><strong>${esc(pct(customParlayQuote.odin_probability))}</strong></div>',
+                 '${odinLockOutcome(customParlayQuote)}')
+    replace_once('    odin_probability: Number(customParlayQuote.odin_probability),',
+                 '    odin_probability: Number(customParlayQuote.odin_probability),\n    push_probability: customParlayQuote.push_probability ?? null,')
+    replace_once('<b>${esc(pct(leg.odin_probability))}</b>',
+                 '<b>${odinLegOutcomes(leg, publishedById.get(leg.pick_id))}</b>')
+    replace_once('  container.innerHTML = specs.map(([title, selected, count]) => {',
+                 '  const publishedById = new Map(latestSingles.map(item => [item.pick_id, item]));\n  container.innerHTML = specs.map(([title, selected, count]) => {')
+    replace_once('<div><small>ODIN PROBABILITY</small><strong>${esc(percentage)}</strong></div>',
+                 '${odinLockOutcome(selected, publishedById.get(selected.pick_id))}')
+    replace_once('function betRow(p, index) {',
+                 """function odinLegOutcomes(p, fallback = null) {
+  const result = odinOutcome(p, fallback);
+  return 'WIN ' + esc(pct(result.win)) + '<br>LOSS ' + esc(pct(result.loss)) +
+    (Number.isFinite(result.push) && result.push > 0 ? '<br>PUSH ' + esc(pct(result.push)) : '');
+}
+
+function betRow(p, index) {""")
+    start=script.index('function renderSeasonOutlook(')
+    end=script.index('async function refresh()',start)
+    script=script[:start]+script[end:]
+    start=script.index('    $("engineState").textContent = running ?')
+    end=script.index('    const singles = verified',start)
+    script=script[:start]+'''    $("publicPickWeek").textContent = report.week ? " ? " + (report.season_type || "REG") + " WEEK " + report.week : "";
+'''+script[end:]
+    replace_once('    latestSingles = singles;', '    latestSingles = singles;\n    renderLockPicks(verified ? report.lock_picks : null);')
+    replace_once('    $("publishedSingles").textContent = String(singles.length);\n','')
+    replace_once('    $("publishedParlays").textContent = String(parlays.length);\n','')
+    start=script.index('    $("engineState").textContent = "CONNECTION LOST";')
+    end=script.index('    $("singleCount").textContent = "0";',start)
+    script=script[:start]+'''    renderLockPicks(null);
+'''+script[end:]
+    replace_once('    $("publishedSingles").textContent = "0";\n','')
+    replace_once('    $("publishedParlays").textContent = "0";\n','')
+    if '/api/run' in script or '$("run")' in script:
+        raise ValueError("public write control reappeared")
+    for forbidden in ('renderPerformance(', 'renderSeasonOutlook(', '$("sourceModel")',
+                      '$("betCalibration")', '$("engineState")', '$("guideSims")',
+                      '$("publishedSingles")'):
+        if forbidden in script:
+            raise ValueError("non-pick UI references remain: "+forbidden)
+    return script
+
+
+PICKS_ONLY_STYLE = '\n/* The public ODIN view contains picks, not engine diagnostics or forecasts. */\n.topbar{grid-template-columns:1fr}\n.public-picks-heading{font-size:clamp(25px,5vw,38px);letter-spacing:.04em;margin:0 0 14px;font-weight:900}\n.public-picks-heading span{font-size:13px;color:#acd9bc;font-weight:750;letter-spacing:0}\n.odin-locks{margin-top:0}\n.odin-lock-stats{grid-template-columns:repeat(2,minmax(0,1fr))}\n.odin-lock-stats>div{min-width:0}\n.odin-lock-legs b{text-align:right;line-height:1.65;font-size:11px}\n.saved-parlay-numbers,.custom-payout{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}\n.saved-parlay-numbers strong,.custom-payout strong{overflow-wrap:anywhere}\n@media(max-width:900px){\n .topbar{grid-template-columns:1fr}\n .tabs{grid-template-columns:repeat(2,minmax(0,1fr))}\n main{padding-top:20px}\n}\n'
 
 
 class BoundedThreadingHTTPServer(ThreadingHTTPServer):
@@ -287,13 +364,15 @@ class Handler(BaseHTTPRequestHandler):
                 return
         elif parsed.path in {"/", "/index.html"}:
             try:
-                raw=_mirror_html_without_controls(raw.decode("utf-8")).encode("utf-8")
+                raw=_picks_only_html(_mirror_html_without_controls(raw.decode("utf-8"))).encode("utf-8")
             except (UnicodeDecodeError,ValueError):
                 self._json({"ok": False, "error": "ODIN public view unavailable"}, HTTPStatus.BAD_GATEWAY)
                 return
+        elif parsed.path == "/style.css":
+            raw=raw+PICKS_ONLY_STYLE.encode("utf-8")
         elif parsed.path == "/app.js":
             try:
-                raw=_mirror_js_without_controls(raw.decode("utf-8")).encode("utf-8")
+                raw=_picks_only_js(_mirror_js_without_controls(raw.decode("utf-8"))).encode("utf-8")
             except (UnicodeDecodeError,ValueError):
                 self._json({"ok": False, "error": "ODIN public view unavailable"}, HTTPStatus.BAD_GATEWAY)
                 return
