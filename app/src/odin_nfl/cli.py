@@ -22,6 +22,7 @@ from .distributed import DistributedSimulator, serve_worker
 from .settlement import settle_schedule_rows
 from .pick_ledger import PublishedPickLedger
 from .betting_optimizer import BettingOptimizer
+from .historical_policy import HistoricalPolicyTrainer
 from .backfill import HistoricalBacktester
 from .health import assess_runtime_health, verify_completed_game_coverage
 from .offline_cache import LocalFootballCache
@@ -172,6 +173,9 @@ def main(argv: list[str] | None = None) -> int:
         db.migrate()
         coverage = verify_completed_game_coverage(db, settings.data_dir.parent/'final-scores-live.json')
         audit = PublishedPickLedger(db, settings.data_dir/'reports').run()
+        # Feed ODIN's research archive into the exact same probability policy
+        # used for live winner, spread, totals and 2-6-leg parlay markets.
+        history = HistoricalPolicyTrainer(db).train()
         model = BettingOptimizer(db).train()
         # Materialize the canonical engine's grading. The display only renders
         # this evidence; it must never independently score or price games.
@@ -198,6 +202,7 @@ def main(argv: list[str] | None = None) -> int:
             'betting_optimizer_active':bool(
                 db.one("SELECT 1 FROM betting_policy_versions WHERE status='active' LIMIT 1")
             ),
+            'historical_research_calibration':history['metrics'],
             'minimum_pregame_samples_met':{
                 k:bool(v.get('eligible')) for k,v in model['metrics'].items()
             },
@@ -211,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
             os.replace(temporary,target)
         finally:
             if temporary.exists():temporary.unlink()
-        print(json.dumps({'settlement_coverage':coverage,'pick_ledger':audit,'betting_calibration':model},sort_keys=True))
+        print(json.dumps({'settlement_coverage':coverage,'pick_ledger':audit,'historical_calibration':history,'betting_calibration':model},sort_keys=True))
         return 0
     if args.command=='settle-week':
         db.migrate()
