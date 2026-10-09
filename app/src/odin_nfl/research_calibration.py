@@ -139,7 +139,12 @@ def _add_parlays(rows,weeks,winner_slope):
             if len(picks)<n:continue
             selected=picks[:n]
             # A push makes outcome neither a clean straight win nor a loss.
-            if any(x[4] for x in selected):
+            # Grading makes a lost leg decisive even when another leg tied.
+            # Only a ticket with pushes and NO losing legs is undecided;
+            # retain mixed tie-and-loss tickets as legitimate losses.
+            any_push=any(pushed for win,gid,push,actual,pushed in selected)
+            any_loss=any(not actual and not pushed for win,gid,push,actual,pushed in selected)
+            if any_push and not any_loss:
                 continue
             joint=1.0
             no_loss=1.0
