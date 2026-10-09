@@ -360,7 +360,10 @@ def main(argv=None):
     state_stamp=iso_time(cached["generated_at_utc"])
     if state_stamp>iso_time(report["generated_at_utc"]):
         raise RuntimeError("Directional team state cache was created after the published model forecast")
-    directional,personnel,coverage=LocalFootballCache(cache_path.parent).load_team_states(2026)
+    raw_directional,personnel,coverage=LocalFootballCache(cache_path.parent).load_team_states(2026)
+    directional={canonical(team):state for team,state in raw_directional.items()}
+    if len(directional)!=len(raw_directional):
+        raise RuntimeError("Conflicting NFL team aliases in directional source")
     if set(directional)!=set(ALL):
         raise RuntimeError("Incomplete ODIN team directional state source")
     states,origins=load_states(con,start,int(publication["week"]),directional)
