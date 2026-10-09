@@ -72,7 +72,27 @@ def _quote_rows(rows: Sequence[Mapping[str, Any] | sqlite3.Row]) -> dict[str, An
             elif all(result >= 0 for result in results):
                 pushes += 1
         count = len(margins)
-        group_probabilities.append((wins / count, pushes / count))
+        raw_win,raw_push=wins/count,pushes/count
+        if len(game_rows)==1:
+            # Published price is already calibrated. Simulation supplies
+            # the push mass, but must not silently erase the published edge.
+            row=game_rows[0]
+            quoted=float(row["fair_probability"])
+            if not (0<=quoted<=1-raw_push+1e-7):
+                raise ValueError("published fair probability violates outcome mass")
+            group_probabilities.append((quoted,raw_push))
+        else:
+            # No joint recalibration proof is available for same-game mixed
+            # wagers. Fail closed when any leg has changed from its raw
+            # simulation chance rather than inventing correlations.
+            for row in game_rows:
+                observed=sum(
+                    _leg_result(row,int(m),int(t))==1
+                    for m,t in zip(margins,totals)
+                )/count
+                if abs(float(row["fair_probability"])-observed)>0.003:
+                    raise ValueError("same-game calibrated correlation unavailable")
+            group_probabilities.append((raw_win,raw_push))
 
     joint_win = math.prod(win for win, _ in group_probabilities)
     joint_no_loss = math.prod(win + push for win, push in group_probabilities)
@@ -199,14 +219,18 @@ def quote_published_parlay(
                 if selection == str(row["home_team"])
                 else max(0.0, 1.0 - home_probability - push_probability)
             )
+            declared=probability
             if publication is not None:
-                declared = publication.get("odin_probability")
-                if declared is None or abs(probability-float(declared)) > 0.003:
-                    raise ValueError("ODIN stored simulation differs from the published winner probability")
+                declared=publication.get("odin_probability")
+                raw_declared=publication.get(
+                    "uncalibrated_win_probability",declared)
+                if (declared is None or raw_declared is None
+                        or abs(probability-float(raw_declared))>0.003):
+                    raise ValueError("ODIN raw simulation differs from the published winner source")
             by_id[pick_id] = {
                 "decision_id": pick_id,
                 "forecast_id": str(row["forecast_id"]),
-                "fair_probability": probability,
+                "fair_probability": float(declared),
                 "game_id": str(row["game_id"]),
                 "market_type": "h2h",
                 "selection": selection,
