@@ -74,29 +74,118 @@ class BettingOptimizer:
         self.db = db
         self.min_samples, self.min_validation = min_samples, min_validation
 
+    def _push_probability(self, row, selection):
+        """Recover legacy push evidence only from its original pregame model.
+
+        Never assume missing push probability means zero. Immutable v1 picks
+        retain their original SHA and history; if proof is absent, exclude
+        the observation from category probability calibration.
+        """
+        if selection.get("push_probability") is not None:
+            return float(selection["push_probability"])
+        if str(row["category"]).startswith("parlay_"):
+            return None  # Cannot infer contemporaneous joint mass from 1 leg.
+        if not hasattr(self.db, "one"):
+            return None
+        forecast=self.db.one(
+            "SELECT simulation_json FROM core_forecasts "
+            "WHERE game_id=? AND model_version=? AND created_at<=? "
+            "ORDER BY created_at DESC LIMIT 1",
+            (row["game_id"],row["model_version"],row["report_generated_at"]),
+        )
+        if forecast is None:
+            return None
+        sim=json.loads(forecast["simulation_json"])
+        category=str(row["category"])
+        if category in ("winner","h2h"):
+            return float(sim["push_probability"])
+        line=selection.get("line")
+        if line is None:
+            return None
+        samples=(sim.get("margin_samples") if category=="spreads"
+                 else sim.get("total_samples") if category=="totals" else None)
+        if not samples:
+            return None
+        if category=="spreads":
+            if selection.get("selection")==row["home_team"]:
+                pushed=sum(float(x)+float(line)==0 for x in samples)
+            elif selection.get("selection")==row["away_team"]:
+                pushed=sum(-float(x)+float(line)==0 for x in samples)
+            else:
+                return None
+        else:
+            pushed=sum(float(x)==float(line) for x in samples)
+        return pushed/len(samples)
+
     def _samples(self, category):
-        # Winner picks and book moneyline selections describe the SAME
-        # underlying event. Learn from both without counting one game twice;
-        # a pregame published h2h quote takes precedence where present.
-        rows = self.db.all(
+        # Deduplicate one winner per game; for spreads/totals preserve separate
+        # actual lines, never fold distinct published positions into one game.
+        # Opposing positions are canonicalized to home/over before fitting a
+        # residual offset, so its direction agrees with the price evaluator.
+        rows=self.db.all(
             """WITH ranked AS (
-             SELECT p.season,p.game_id,p.week,p.report_generated_at,p.fair_probability,
-             g.grade,ROW_NUMBER() OVER (
-                PARTITION BY p.season,p.week,p.game_id
-                ORDER BY CASE WHEN p.category='h2h' THEN 0 ELSE 1 END,
-                    p.report_generated_at DESC,p.pick_id DESC
-             ) AS rn
-             FROM published_predictions p JOIN prediction_grades g ON g.pick_id=p.pick_id
-             WHERE ((?='h2h' AND p.category IN ('h2h','winner'))
+              SELECT p.season,p.week,p.game_id,p.category,p.model_version,
+                     p.report_generated_at,p.fair_probability,p.selection_json,
+                     g.home_team,g.away_team,pg.grade,
+                     ROW_NUMBER() OVER (
+                       PARTITION BY p.season,p.week,p.game_id,
+                         CASE WHEN ?='h2h' THEN 'h2h'
+                         WHEN p.category='spreads' THEN 'spreads:' ||
+                           CAST(CASE WHEN json_extract(p.selection_json,'$.selection')=g.home_team
+                             THEN json_extract(p.selection_json,'$.line')
+                             ELSE -json_extract(p.selection_json,'$.line') END AS TEXT)
+                         WHEN p.category='totals' THEN 'totals:' ||
+                           CAST(json_extract(p.selection_json,'$.line') AS TEXT)
+                         ELSE p.category END
+                       ORDER BY CASE WHEN p.category='h2h' THEN 0 ELSE 1 END,
+                         p.report_generated_at DESC,p.pick_id DESC
+                     ) AS rn
+              FROM published_predictions p
+              JOIN prediction_grades pg ON pg.pick_id=p.pick_id
+              JOIN games g ON g.game_id=p.game_id
+              WHERE ((?='h2h' AND p.category IN ('h2h','winner'))
                  OR (?!='h2h' AND p.category=?))
-               AND g.grade IN ('WIN','LOSS')
-               AND p.fair_probability IS NOT NULL)
-             SELECT season,week,game_id,report_generated_at,fair_probability,grade FROM ranked
-             WHERE rn=1 ORDER BY season,week,game_id""",
-             (category,category,category))
-        return [(int(r["season"]), int(r["week"]), str(r["game_id"]),
-                 float(r["fair_probability"]), 1.0 if r["grade"]=="WIN" else 0.0)
-                for r in rows if 0 < float(r["fair_probability"]) < 1]
+                AND pg.grade IN ('WIN','LOSS')
+                AND p.fair_probability IS NOT NULL)
+              SELECT * FROM ranked WHERE rn=1 ORDER BY season,week,game_id
+            """, (category,category,category)
+        )
+        records=[]
+        for row in rows:
+            try:
+                entry=json.loads(row["selection_json"])
+                push=self._push_probability(row,entry)
+                if push is None:
+                    continue
+                fair=float(row["fair_probability"])
+                if not (0<=push<1 and 0<fair<1-push):
+                    continue
+                selection=str(entry.get("selection",""))
+                canonical=(str(row["category"]).startswith("parlay_")
+                           or selection==row["home_team"]
+                           or (row["category"]=="totals" and selection.lower()=="over"))
+                if row["category"] in ("winner","h2h","spreads","totals") and not canonical:
+                    if selection!=row["away_team"] and not (
+                        row["category"]=="totals" and selection.lower()=="under"):
+                        continue
+                y=1.0 if row["grade"]=="WIN" else 0.0
+                if not canonical:
+                    fair=1-push-fair
+                    y=1-y
+                decisive=fair/(1-push)
+                game_id=str(row["game_id"])
+                if row["category"]=="spreads":
+                    line=float(entry["line"])
+                    line=line if canonical else -line
+                    game_id+=f":spread:{line:+g}"
+                elif row["category"]=="totals":
+                    game_id+=f":total:{float(entry['line']):g}"
+                if 0<decisive<1:
+                    records.append((int(row["season"]),int(row["week"]),
+                                    game_id,decisive,y))
+            except (TypeError,ValueError,KeyError,json.JSONDecodeError,ZeroDivisionError):
+                continue
+        return records
 
     def train(self):
         existing = active_parameters(self.db)
