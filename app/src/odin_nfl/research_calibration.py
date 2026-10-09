@@ -134,7 +134,10 @@ def _market_rows(games):
 def _add_parlays(rows,weeks,winner_slope):
     for (year,week),games in weeks.items():
         # Deterministic ODIN winner ranking from that week's PRE-RESULT model.
-        picks=sorted(games,key=lambda p:(-p[0],p[1]))
+        # Live reports sort already-calibrated winner probabilities. Reproduce
+        # that ordering before assembling any historic top-N parlay.
+        picks=sorted(games,key=lambda p:(
+            -conditional_calibration(p[0],p[2],winner_slope),p[1]))
         for n in range(2,7):
             if len(picks)<n:continue
             selected=picks[:n]
