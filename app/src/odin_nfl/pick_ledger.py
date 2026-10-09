@@ -39,14 +39,21 @@ def score(db, part):
 
 
 def entries(report):
+    # Existing archived v1 receipts are immutable: never rewrite their
+    # entry hashes when improving new-generation grading evidence.
+    modern=int(report.get("ledger_schema_version",1))>=2
+    def with_push(entry,pick):
+        if modern and pick.get("push_probability") is not None:
+            entry["push_probability"]=float(pick["push_probability"])
+        return entry
     for p in report.get("model_picks", []):
-        yield dict(game_id=p["game_id"], category="winner", selection=p["selection"],
-                   fair_probability=p.get("win_probability"), line=None, price_american=None)
+        yield with_push(dict(game_id=p["game_id"], category="winner", selection=p["selection"],
+                   fair_probability=p.get("win_probability"), line=None, price_american=None),p)
     for p in report.get("straight_picks", []):
         if p.get("market_type") in ("h2h", "spreads", "totals"):
-            yield dict(game_id=p["game_id"], category=p["market_type"], selection=p["selection"],
+            yield with_push(dict(game_id=p["game_id"], category=p["market_type"], selection=p["selection"],
                        fair_probability=p.get("fair_probability"), line=p.get("line"),
-                       price_american=p.get("price_american"), sportsbook=p.get("sportsbook"))
+                       price_american=p.get("price_american"), sportsbook=p.get("sportsbook")),p)
     for n, p in (report.get("parlays") or {}).items():
         if not p or not (2 <= int(n) <= 6):
             continue
@@ -58,8 +65,8 @@ def entries(report):
                 break
             legs.append(dict(game_id=ident[6:-7], category="winner", selection=label[:-7].split()[-1], line=None))
         if len(legs) == int(n):
-            yield dict(game_id=legs[0]["game_id"], category="parlay_"+str(n), selection="PARLAY",
-                       legs=legs, fair_probability=p.get("odin_probability"), line=None, price_american=None)
+            yield with_push(dict(game_id=legs[0]["game_id"], category="parlay_"+str(n), selection="PARLAY",
+                       legs=legs, fair_probability=p.get("odin_probability"), line=None, price_american=None),p)
 
 
 class PublishedPickLedger:
