@@ -111,7 +111,10 @@ def model_probabilities(con, model, schedule, states, report, now, draws=5000):
     for g in schedule:
         if g["status"]=="STATUS_FINAL":continue
         hi=INDEX[g["home"]];ai=INDEX[g["away"]]
-        context=travel_context_for_game(g["home"],g["away"])
+        # nflverse/ESPN use LA for Rams; travel bases use LAR.
+        home_travel="LAR" if g["home"]=="LA" else g["home"]
+        away_travel="LAR" if g["away"]=="LA" else g["away"]
+        context=travel_context_for_game(home_travel,away_travel)
         ctx=GameContext(home_field=1.0,home_rest=7.0,away_rest=7.0,
                         home_travel_miles=context["home_travel_miles"],
                         away_travel_miles=context["away_travel_miles"],
@@ -318,14 +321,24 @@ def main(argv=None):
           for x in con.execute(
             "SELECT g.week,g.home_team,g.away_team,s.actual_home,s.actual_away FROM games g "
             "JOIN game_metadata gm ON gm.game_id=g.game_id "
-            "JOIN settlements s ON s.game_id=g.game_id WHERE g.season=2026 AND gm.season_type='REG'"
+            "JOIN settlements s ON s.game_id=g.game_id "
+            "AND s.revision=(SELECT MAX(s2.revision) FROM settlements s2 "
+            "WHERE s2.game_id=g.game_id) "
+            "WHERE g.season=2026 AND gm.season_type='REG'"
           )}
+    verified_finals=0
+    verified_keys=set()
     for g in schedule:
         if g["status"]!="STATUS_FINAL":continue
         k=g["week"],g["home"],g["away"]
         espn_s=(int(g["home_score"]),int(g["away_score"]))
         if settled.get(k)!=espn_s:
             raise RuntimeError("Cannot run futures on unverified actual result "+str((k,espn_s,settled.get(k))))
+        verified_finals+=1
+        verified_keys.add(k)
+    unchecked=set(settled)-verified_keys
+    if unchecked:
+        raise RuntimeError("Unmatched ODIN settlements cannot be counted as ESPN-verified: "+str(sorted(unchecked)[:4]))
     publication=json.loads((root/"data/reports/current-published.json").read_text())
     if int(publication.get("season",0))!=2026 or publication.get("season_type")!="REG":
         raise RuntimeError("Published season is not 2026 REG")
@@ -350,7 +363,7 @@ def main(argv=None):
       "published_report_sha256":sha(report_path.read_bytes()),
       "published_week5_sha256":sha(report_path.read_bytes()),"espn_schedule_sha256":source_sha,
       "source_schedule_verified_count":len(schedule),
-      "espn_final_scores_crosschecked_with_odin":len(settled),
+      "espn_final_scores_crosschecked_with_odin":verified_finals,
       "future_regular_games":sum(x["status"]!="STATUS_FINAL" for x in schedule),"team_snapshots":origins,
       "future_game_win_probability_model":"ODIN active core model + original calibrated score distribution",
       "draws_per_unplayed_game":ns.draws_per_future_game,
