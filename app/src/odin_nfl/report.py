@@ -14,7 +14,7 @@ from .market import MarketDecision
 from .parlays import ParlayTicket
 from .publish_guard import parlay_publishable
 from .custom_parlay import fair_american
-from .betting_optimizer import calibrate_market_probability
+from .betting_optimizer import calibrate_market_probability, calibrate_market_side_probability
 from .lock_picks import select_lock_picks
 
 
@@ -130,10 +130,9 @@ def build_weekly_report(
         win_p_raw = (forecast.home_win_probability if predicted == game.home_team
                      else 1-forecast.home_win_probability-forecast.simulation.push_probability)
         push=forecast.simulation.push_probability
-        calibrated_home=calibrate_market_probability(
-            forecast.home_win_probability,push,(betting_policy or {}).get('h2h'))
-        win_p=(calibrated_home if predicted==game.home_team
-               else max(0.0,1.0-push-calibrated_home))
+        win_p=calibrate_market_side_probability(
+            win_p_raw,push,(betting_policy or {}).get('h2h'),
+            opposing=(predicted==game.away_team))
         fair_spread = -forecast.expected_margin if predicted == game.home_team else forecast.expected_margin
         confidence = 'STRONG MODEL PICK' if win_p >= .62 else 'MODEL PICK' if win_p >= .56 else 'LOW-CONFIDENCE PICK'
         lines.append(
