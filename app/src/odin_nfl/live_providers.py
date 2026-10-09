@@ -500,7 +500,14 @@ class NflverseLiveDataProvider:
         news['sources'].add(str(result.get('source') or 'news-unavailable'))
         return result
 
-    def context_readiness(self, schedule: Sequence[LiveScheduleGame]) -> Mapping[str,Any]:
+    def context_readiness(
+        self, schedule: Sequence[LiveScheduleGame], *,
+        active_game_ids: set[str] | None = None
+    ) -> Mapping[str,Any]:
+        # Keep complete schedule/roster/injury coverage checks intact, but
+        # require news attribution only for games actually modeled pregame.
+        news_expected=(len(active_game_ids) if active_game_ids is not None
+                       else len(schedule))
         required_teams={_canon_team(x.game.home_team) for x in schedule}|{_canon_team(x.game.away_team) for x in schedule}
         schedule_cov=self._coverage.get('schedule') or {}; personnel=self._coverage.get('personnel') or {}; injuries=self._coverage.get('injuries') or {}; news=self._coverage.get('news') or {}
         news_sources=sorted(news.get('sources') or [])
@@ -533,8 +540,8 @@ class NflverseLiveDataProvider:
             'official_injury_report_current': bool(injuries.get('official_report_current')),
             'official_injury_team_coverage': required_teams<=official_teams,
             'news_context_current': bool(smart_current),
-            'news_matchup_attribution': int(news.get('valid_games') or 0)==len(schedule) and int(news.get('misassigned_games') or 0)==0,
-            'news_source_loaded': int(news.get('games') or 0)==len(schedule) and not all(x in {'news-unavailable','news-misassigned','gdelt-keywords'} for x in news_sources),
+            'news_matchup_attribution': int(news.get('valid_games') or 0)==news_expected and int(news.get('misassigned_games') or 0)==0,
+            'news_source_loaded': int(news.get('games') or 0)==news_expected and not all(x in {'news-unavailable','news-misassigned','gdelt-keywords'} for x in news_sources),
         }
         if self.offline_active:
             offline_checks={
@@ -611,3 +618,4 @@ class JsonOddsSnapshotProvider:
             selection=home if sel0==_canon_team(home) else away if sel0==_canon_team(away) else q.selection
             result.append(MarketQuote(gid,q.market_type,selection,q.sportsbook,q.price_american,q.line,q.observed_at,'operator_odds_json'))
         return result
+

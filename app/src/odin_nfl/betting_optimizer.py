@@ -30,15 +30,27 @@ def active_parameters(db):
     return json.loads(row["parameters_json"]) if row else {}
 
 
+def calibrate_market_probability(probability, push_probability=0, parameters=None):
+    """Single ODIN calibration function for all model picks and priced bets.
+
+    Learns a symmetric confidence slope from historical replay and a residual
+    offset only after genuine prospective validation. Push stays unchanged.
+    """
+    if not parameters:
+        return float(probability)
+    from .research_calibration import conditional_calibration
+    return conditional_calibration(
+        probability, push_probability,
+        float(parameters.get("logit_slope", 1.0)),
+        float(parameters.get("log_odds_offset", 0.0)),
+    )
+
+
 def fair_for_market(db, kind, probability, push_probability=0):
     if kind not in CATEGORIES:
         return probability
     policy = active_parameters(db)
-    if kind not in policy:
-        return probability
-    at_risk = max(1e-12, 1.0 - float(push_probability))
-    adjusted = calibrate(float(probability)/at_risk, policy[kind]["log_odds_offset"])
-    return max(0.0, min(at_risk, adjusted*at_risk))
+    return calibrate_market_probability(probability,push_probability,policy.get(kind))
 
 
 class BettingOptimizer:

@@ -14,7 +14,7 @@ from .market import MarketDecision
 from .parlays import ParlayTicket
 from .publish_guard import parlay_publishable
 from .custom_parlay import fair_american
-from .betting_optimizer import calibrate
+from .betting_optimizer import calibrate_market_probability
 from .lock_picks import select_lock_picks
 
 
@@ -127,7 +127,10 @@ def build_weekly_report(
     model_picks = []
     for game,forecast in forecasts:
         predicted = game.home_team if forecast.home_win_probability >= .5 else game.away_team
-        win_p = forecast.home_win_probability if predicted == game.home_team else 1-forecast.home_win_probability-forecast.simulation.push_probability
+        win_p_raw = (forecast.home_win_probability if predicted == game.home_team
+                     else 1-forecast.home_win_probability-forecast.simulation.push_probability)
+        win_p = calibrate_market_probability(
+            win_p_raw,forecast.simulation.push_probability,(betting_policy or {}).get('h2h'))
         fair_spread = -forecast.expected_margin if predicted == game.home_team else forecast.expected_margin
         confidence = 'STRONG MODEL PICK' if win_p >= .62 else 'MODEL PICK' if win_p >= .56 else 'LOW-CONFIDENCE PICK'
         lines.append(
@@ -176,10 +179,10 @@ def build_weekly_report(
             )
         joint_push = max(0.0, no_loss - joint)
         policy = betting_policy.get(f'parlay_{n}')
-        calibrated = (calibrate(joint,policy['log_odds_offset']) if policy else joint)
+        calibrated = calibrate_market_probability(joint,joint_push,policy)
         odin_odds = fair_american(calibrated, joint_push)
         lines.append(
-            f'  ODIN probability {joint:.2%} | '
+            f'  ODIN probability {calibrated:.2%} | '
             f'{('validated calibrated probability ' + format(calibrated, '.2%')) if policy else 'NOT YET CALIBRATED'} | ODIN odds {odin_odds:+d}'
         )
         parlay_data[str(n)] = {
@@ -192,7 +195,8 @@ def build_weekly_report(
                 }
                 for pick in selected
             ],
-            'odin_probability':joint,
+            'odin_probability':calibrated,
+            'uncalibrated_probability':joint,
             'calibrated_probability':calibrated if policy else None,
             'calibration_status':'VALIDATED' if policy else 'UNVALIDATED',
             'dependence_method':'unverified_independence_product',
