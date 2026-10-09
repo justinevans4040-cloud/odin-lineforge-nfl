@@ -152,3 +152,61 @@ def test_historical_policy_flows_through_odin_winners_parlays_locks():
         assert abs(report["lock_picks"][f"parlay_{n}"]["odin_probability"]-expected)<1e-9
     assert report["betting_policy_categories"]==["h2h","parlay_2","parlay_3"]
 
+
+def test_prospective_winners_and_moneylines_share_one_game_observation():
+    import sqlite3
+    from odin_nfl.betting_optimizer import BettingOptimizer
+    sql=sqlite3.connect(":memory:")
+    sql.row_factory=sqlite3.Row
+    sql.executescript("""
+        CREATE TABLE published_predictions (
+            pick_id TEXT, season INTEGER,week INTEGER,game_id TEXT,
+            category TEXT,report_generated_at TEXT,fair_probability REAL
+        );
+        CREATE TABLE prediction_grades (pick_id TEXT,grade TEXT);
+    """)
+    picks=[
+        ("model-winner",2026,3,"2026_03_A_B","winner","2026-09-18T10:00Z",.64,"WIN"),
+        ("h2h-winner",2026,3,"2026_03_A_B","h2h","2026-09-18T11:00Z",.62,"WIN"),
+        ("other-winner",2026,3,"2026_03_C_D","winner","2026-09-18T10:00Z",.58,"LOSS"),
+        ("invalid-late",2026,4,"2026_04_E_F","h2h","2026-09-28T10:00Z",.8,"EXCLUDED_LATE"),
+    ]
+    for pick_id,year,week,gid,category,issued,p,grade in picks:
+        sql.execute("INSERT INTO published_predictions VALUES (?,?,?,?,?,?,?)",
+                    (pick_id,year,week,gid,category,issued,p))
+        sql.execute("INSERT INTO prediction_grades VALUES (?,?)",(pick_id,grade))
+    class Reader:
+        def all(self,sql_command,args):
+            return sql.execute(sql_command,args)
+    rows=BettingOptimizer(Reader())._samples("h2h")
+    assert len(rows)==2
+    assert rows[0][2]=="2026_03_A_B"
+    assert rows[0][3]==.62
+    assert rows[1][3]==.58
+    assert rows[1][4]==0
+    assert len({r[2] for r in rows})==len(rows)
+
+
+def test_95pct_week_guard_blocks_uncertain_uplift():
+    from odin_nfl.research_calibration import _paired_week_confidence
+    # Different research spreads in the same game-week are correlated,
+    # so 54 weekly scenarios count as 54, not 378 independent bets.
+    rows=[]
+    for w in range(1,55):
+        y=1.0 if w%2 else 0.0
+        for grid in range(7):
+            rows.append((2023+(w-1)//18,(w-1)%18+1,str(w),.52,.0,y,1/7))
+    check=_paired_week_confidence(rows,.55)
+    assert check["independent_week_groups"]==54
+    assert not check["credible_improvement"]
+
+
+def test_95pct_week_guard_recognizes_consistent_out_of_time_gain():
+    from odin_nfl.research_calibration import _paired_week_confidence
+    rows=[(2023+(w-1)//18,(w-1)%18+1,str(w),.9,.0,0.0,1.0)
+          for w in range(1,55)]
+    check=_paired_week_confidence(rows,.55)
+    assert check["independent_week_groups"]==54
+    assert check["lower_95pct_gain"]>0.0001
+    assert check["credible_improvement"]
+

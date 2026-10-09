@@ -59,18 +59,25 @@ class BettingOptimizer:
         self.min_samples, self.min_validation = min_samples, min_validation
 
     def _samples(self, category):
+        # Winner picks and book moneyline selections describe the SAME
+        # underlying event. Learn from both without counting one game twice;
+        # a pregame published h2h quote takes precedence where present.
         rows = self.db.all(
             """WITH ranked AS (
              SELECT p.season,p.game_id,p.week,p.report_generated_at,p.fair_probability,
              g.grade,ROW_NUMBER() OVER (
-                PARTITION BY p.season,p.week,p.game_id,p.category
-                ORDER BY p.report_generated_at DESC,p.pick_id DESC
+                PARTITION BY p.season,p.week,p.game_id
+                ORDER BY CASE WHEN p.category='h2h' THEN 0 ELSE 1 END,
+                    p.report_generated_at DESC,p.pick_id DESC
              ) AS rn
              FROM published_predictions p JOIN prediction_grades g ON g.pick_id=p.pick_id
-             WHERE p.category=? AND g.grade IN ('WIN','LOSS')
-             AND p.fair_probability IS NOT NULL)
+             WHERE ((?='h2h' AND p.category IN ('h2h','winner'))
+                 OR (?!='h2h' AND p.category=?))
+               AND g.grade IN ('WIN','LOSS')
+               AND p.fair_probability IS NOT NULL)
              SELECT season,week,game_id,report_generated_at,fair_probability,grade FROM ranked
-             WHERE rn=1 ORDER BY season,week,game_id""", (category,))
+             WHERE rn=1 ORDER BY season,week,game_id""",
+             (category,category,category))
         return [(int(r["season"]), int(r["week"]), str(r["game_id"]),
                  float(r["fair_probability"]), 1.0 if r["grade"]=="WIN" else 0.0)
                 for r in rows if 0 < float(r["fair_probability"]) < 1]
@@ -114,8 +121,16 @@ class BettingOptimizer:
                              "log_odds_offset": delta, "train_count": len(train),
                              "holdout_count": len(holdout)})
             if evidence["eligible"]:
-                proposed[category] = {"log_odds_offset": delta, "training_samples": len(train),
-                                      "validation_samples": len(holdout)}
+                # PUBLISHED 2026 model probabilities already carry the
+                # historical slope. Fit prospective residual calibration,
+                # and preserve the historical learning in the same policy.
+                proposed[category] = {
+                    **existing.get(category, {}),
+                    "log_odds_offset":delta,
+                    "training_samples":len(train),
+                    "validation_samples":len(holdout),
+                    "prospective_evidence":"REAL_PREGAME_2026_WEEK_HOLDOUT",
+                }
                 improved = True
             metrics[category] = evidence
         fingerprint = hashlib.sha256(json.dumps(
