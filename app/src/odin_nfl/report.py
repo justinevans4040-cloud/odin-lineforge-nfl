@@ -181,9 +181,13 @@ def build_weekly_report(
         policy = betting_policy.get(f'parlay_{n}')
         calibrated = calibrate_market_probability(joint,joint_push,policy)
         odin_odds = fair_american(calibrated, joint_push)
+        calibration_text = (
+            f'validated calibrated probability {calibrated:.2%}'
+            if policy else 'NOT YET CALIBRATED'
+        )
         lines.append(
             f'  ODIN probability {calibrated:.2%} | '
-            f'{('validated calibrated probability ' + format(calibrated, '.2%')) if policy else 'NOT YET CALIBRATED'} | ODIN odds {odin_odds:+d}'
+            f'{calibration_text} | ODIN odds {odin_odds:+d}'
         )
         parlay_data[str(n)] = {
             'legs':[

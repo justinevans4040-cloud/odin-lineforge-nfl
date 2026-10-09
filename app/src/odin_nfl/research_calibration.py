@@ -111,8 +111,11 @@ def _market_rows(games):
         win,push=_model_probs(margins,0)
         if actual_margin!=0:
             rows["h2h"].append((year,week,gid,win,push,int(actual_margin>0),1.0))
-        favorite_win=max(win,1-win-push)
-        picked_home=win>=1-win-push
+        # Match production build_weekly_report's deterministic winner:
+        # it selects home only at home_win_probability >= 0.5, even
+        # when a nonzero simulated tie mass makes away slightly less likely.
+        picked_home=win>=0.5
+        favorite_win=win if picked_home else 1-win-push
         did_win=(actual_margin>0) if picked_home else (actual_margin<0)
         weeks[(year,week)].append((favorite_win,gid,push,did_win,actual_margin==0))
         for line in SPREAD_GRID:
@@ -131,18 +134,30 @@ def _market_rows(games):
 def _add_parlays(rows,weeks,winner_slope):
     for (year,week),games in weeks.items():
         # Deterministic ODIN winner ranking from that week's PRE-RESULT model.
-        picks=sorted(games,key=lambda p:(-p[0],p[1]))
+        # Live reports sort already-calibrated winner probabilities. Reproduce
+        # that ordering before assembling any historic top-N parlay.
+        picks=sorted(games,key=lambda p:(
+            -conditional_calibration(p[0],p[2],winner_slope),p[1]))
         for n in range(2,7):
             if len(picks)<n:continue
             selected=picks[:n]
             # A push makes outcome neither a clean straight win nor a loss.
-            if any(x[4] for x in selected):
+            # Grading makes a lost leg decisive even when another leg tied.
+            # Only a ticket with pushes and NO losing legs is undecided;
+            # retain mixed tie-and-loss tickets as legitimate losses.
+            any_push=any(pushed for win,gid,push,actual,pushed in selected)
+            any_loss=any(not actual and not pushed for win,gid,push,actual,pushed in selected)
+            if any_push and not any_loss:
                 continue
             joint=1.0
+            no_loss=1.0
             for win,gid,push,actual,pushed in selected:
-                joint*=conditional_calibration(win,push,winner_slope)
+                calibrated=conditional_calibration(win,push,winner_slope)
+                joint*=calibrated
+                no_loss*=calibrated+push
+            joint_push=max(0.0,no_loss-joint)
             won=int(all(x[3] for x in selected))
-            rows["parlay_"+str(n)].append((year,week,str(year)+"_W"+str(week),joint,0.0,won,1.0))
+            rows["parlay_"+str(n)].append((year,week,str(year)+"_W"+str(week),joint,joint_push,won,1.0))
 
 
 def _brier(rows,slope):
