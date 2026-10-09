@@ -161,9 +161,14 @@ def test_prospective_winners_and_moneylines_share_one_game_observation():
     sql.executescript("""
         CREATE TABLE published_predictions (
             pick_id TEXT, season INTEGER,week INTEGER,game_id TEXT,
-            category TEXT,report_generated_at TEXT,fair_probability REAL
+            category TEXT,report_generated_at TEXT,fair_probability REAL,
+            selection_json TEXT,model_version TEXT
         );
         CREATE TABLE prediction_grades (pick_id TEXT,grade TEXT);
+        CREATE TABLE games (game_id TEXT,home_team TEXT,away_team TEXT);
+        INSERT INTO games VALUES ('2026_03_A_B','A','B');
+        INSERT INTO games VALUES ('2026_03_C_D','C','D');
+        INSERT INTO games VALUES ('2026_04_E_F','E','F');
     """)
     picks=[
         ("model-winner",2026,3,"2026_03_A_B","winner","2026-09-18T10:00Z",.64,"WIN"),
@@ -172,8 +177,10 @@ def test_prospective_winners_and_moneylines_share_one_game_observation():
         ("invalid-late",2026,4,"2026_04_E_F","h2h","2026-09-28T10:00Z",.8,"EXCLUDED_LATE"),
     ]
     for pick_id,year,week,gid,category,issued,p,grade in picks:
-        sql.execute("INSERT INTO published_predictions VALUES (?,?,?,?,?,?,?)",
-                    (pick_id,year,week,gid,category,issued,p))
+        sql.execute("INSERT INTO published_predictions VALUES (?,?,?,?,?,?,?,?,?)",
+                    (pick_id,year,week,gid,category,issued,p,
+                     json.dumps({"selection":gid.split("_")[-2],
+                                 "push_probability":0.0}),"nfl-core"))
         sql.execute("INSERT INTO prediction_grades VALUES (?,?)",(pick_id,grade))
     class Reader:
         def all(self,sql_command,args):
