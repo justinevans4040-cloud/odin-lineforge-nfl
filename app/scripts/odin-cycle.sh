@@ -143,14 +143,6 @@ export PYTHONPATH="$APP_DIR/src"
 "$PYTHON" -m odin_nfl "${ARGS[@]}"
 cycle_rc=$?
 
-# Reprice the just-published ODIN model's selected markets from the same
-# fresh source snapshot. No second forecasting model or simulated picks.
-if [[ "$USE_ODDS" == "1" && -f "$APP_DIR/scripts/refresh-live-odds.py" ]]; then
-  if ! "$PYTHON" "$APP_DIR/scripts/refresh-live-odds.py" --root "$ODIN_ROOT" --from-existing --within-cycle; then
-    echo "ODIN_MARKET_REFRESH_WARN: unable to verify current prices; outdated quoted bets withheld" >&2
-  fi
-fi
-
 # The Super Bowl projection is generated afresh from the active ODIN model,
 # the just-published report, verified ESPN finals and full official schedule.
 # Failure is nonfatal for weekly picks, but the dashboard checks model+hash

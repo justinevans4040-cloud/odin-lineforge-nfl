@@ -394,42 +394,6 @@ def _current_futures(report: dict, report_hash: str | None, stale_model: bool) -
         return {"valid":False,"status":"UNVERIFIABLE_SEASON_PROJECTION"}
 
 
-def _fresh_market_overlay(report_hash: str | None, report: dict) -> dict | None:
-    """Accept prices only from the most recent independently refreshed source."""
-    if not report_hash:
-        return None
-    path=REPORTS/"current-live-markets.json"
-    try:
-        raw=json.loads(path.read_text(encoding="utf-8"))
-        created=datetime.fromisoformat(raw["generated_at_utc"].replace("Z","+00:00"))
-        if created.tzinfo is None:
-            created=created.replace(tzinfo=timezone.utc)
-        age=(datetime.now(timezone.utc)-created.astimezone(timezone.utc)).total_seconds()
-        if not (-120<=age<=900):
-            return None
-        if raw.get("report_sha256") != report_hash:
-            return None
-        if str(raw.get("model_version"))!=str(report.get("model_version")):
-            return None
-        if int(raw.get("week") or -1)!=int(report.get("week") or -2):
-            return None
-        expected=report.get("straight_picks") or []
-        accepted={str(x["decision_id"]):x for x in expected}
-        clean=[]
-        for row in raw["selections"]:
-            published=accepted.get(str(row.get("decision_id")))
-            if not published:continue
-            for key in ("game_id","sportsbook","market_type","selection","line"):
-                if row.get(key)!=published.get(key):raise ValueError("changed ODIN pick identity")
-            if row.get("market_refresh_status")!="REFRESHED_SOURCE_SNAPSHOT_NOT_VERIFIED_EXECUTION":
-                raise ValueError("unverified refresh entry")
-            clean.append(row)
-        return {"odds_snapshot_at":raw["source_snapshot_at"],"straight_picks":clean,
-                "market_prices_updated_at":raw["generated_at_utc"]}
-    except (OSError,KeyError,ValueError,TypeError,json.JSONDecodeError):
-        return None
-
-
 def snapshot() -> dict:
     path, report = _latest_report()
     stat = path.stat() if path else None
@@ -439,13 +403,7 @@ def snapshot() -> dict:
     current_learning = _active_learning_version()
     report_learning = report.get("learning_version") if report.get("learning_applied") else None
     stale_model = bool(report) and current_learning != report_learning
-    # Model forecast remains immutable; odds/EV positions have a separate
-    # fast source-repricing cycle and must expire if that cycle stops.
-    report_hash = hashlib.sha256(path.read_bytes()).hexdigest() if path and report else None
-    market = _fresh_market_overlay(report_hash,report) if not stale_model else None
-    present_report = dict(report)
-    present_report["straight_picks"] = market["straight_picks"] if market else []
-    singles = [] if stale_model else _published_singles(present_report)
+    singles = [] if stale_model else _published_singles(report)
     raw_parlays = {} if stale_model else (report.get("parlays") or {})
     if isinstance(raw_parlays, dict):
         parlays = [value for value in raw_parlays.values() if isinstance(value, dict)]
@@ -474,6 +432,7 @@ def snapshot() -> dict:
         }
         for item in parlays
     ]
+    report_hash = hashlib.sha256(path.read_bytes()).hexdigest() if path and report else None
     report_id = report_hash[:12] if report_hash else None
     return {
         "ok": bool(report) and not stale_model,
@@ -493,10 +452,7 @@ def snapshot() -> dict:
             "core_model_version": report.get("core_model_version"),
             "learning_applied": report.get("learning_applied"),
             "betting_calibration": "VALIDATED" if report.get("betting_policy_categories") else "NOT YET CALIBRATED",
-            "odds_snapshot_at": market["odds_snapshot_at"] if market else None,
-            "market_prices_updated_at": market["market_prices_updated_at"] if market else None,
-            "market_positions_live": len(market["straight_picks"]) if market else 0,
-            "market_refresh_ok": bool(market),
+            "odds_snapshot_at": report.get("odds_snapshot_at"),
             "source_version_match": not stale_model,
             "performance": _published_performance(),
             "season_outlook":_current_futures(report,report_hash,stale_model),
