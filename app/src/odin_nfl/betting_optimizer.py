@@ -148,7 +148,7 @@ class BettingOptimizer:
                 AND pg.grade IN ('WIN','LOSS')
                 AND p.fair_probability IS NOT NULL)
               SELECT * FROM ranked WHERE rn=1 ORDER BY season,week,game_id
-            """, (category,category,category)
+            """, (category,category,category,category)
         )
         records=[]
         for row in rows:
