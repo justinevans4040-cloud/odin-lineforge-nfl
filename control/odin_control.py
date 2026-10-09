@@ -394,6 +394,60 @@ def _current_futures(report: dict, report_hash: str | None, stale_model: bool) -
         return {"valid":False,"status":"UNVERIFIABLE_SEASON_PROJECTION"}
 
 
+def _published_locks(report: dict) -> dict:
+    """Only expose engine-published locks while every referenced leg is pregame."""
+    source=report.get("lock_picks")
+    if not isinstance(source,dict):
+        return {"single":None,"parlay_2":None,"parlay_3":None}
+    winners={str(p.get("pick_id")):p for p in (report.get("model_picks") or []) if isinstance(p,dict)}
+    now=datetime.now(timezone.utc)
+    def valid_leg(leg):
+        if not isinstance(leg,dict):
+            return False
+        published=winners.get(str(leg.get("pick_id")))
+        if not published or published.get("confidence")!="STRONG MODEL PICK":
+            return False
+        if str(leg.get("game_id"))!=str(published.get("game_id")):
+            return False
+        if str(leg.get("selection"))!=str(published.get("selection")):
+            return False
+        try:
+            if abs(float(leg["odin_probability"])-float(published["win_probability"]))>1e-9:
+                return False
+            kickoff=datetime.fromisoformat(str(leg["kickoff_at_utc"]).replace("Z","+00:00"))
+            if kickoff.tzinfo is None or kickoff<=now:
+                return False
+        except (TypeError,KeyError,ValueError,OverflowError):
+            return False
+        return True
+    single=source.get("single")
+    selected_single=single if valid_leg(single) else None
+    answer={"single":selected_single,"parlay_2":None,"parlay_3":None}
+    for size in (2,3):
+        ticket=source.get(f"parlay_{size}")
+        published=(report.get("parlays") or {}).get(str(size))
+        if not isinstance(ticket,dict) or not isinstance(published,dict):
+            continue
+        legs=ticket.get("legs")
+        if not isinstance(legs,list) or len(legs)!=size:
+            continue
+        if len({str(leg.get("game_id")) for leg in legs if isinstance(leg,dict)})!=size:
+            continue
+        if not all(valid_leg(leg) for leg in legs):
+            continue
+        if [leg["pick_id"] for leg in legs]!=[
+            leg.get("pick_id") for leg in (published.get("legs") or [])
+        ]:
+            continue
+        try:
+            if abs(float(ticket["odin_probability"])-float(published["odin_probability"]))>1e-9:
+                continue
+        except (ValueError,TypeError,KeyError):
+            continue
+        answer[f"parlay_{size}"]=ticket
+    return answer
+
+
 def snapshot() -> dict:
     path, report = _latest_report()
     stat = path.stat() if path else None
@@ -463,6 +517,7 @@ def snapshot() -> dict:
             "avoid_count": len(report.get("avoid_game_ids") or []),
             "singles": singles,
             "parlays": parlays,
+            "lock_picks": _published_locks(report) if not stale_model else {"single":None,"parlay_2":None,"parlay_3":None},
         },
     }
 
