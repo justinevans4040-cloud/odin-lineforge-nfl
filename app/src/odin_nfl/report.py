@@ -149,7 +149,8 @@ def build_weekly_report(
         model_picks.append({
             'pick_id':f"model:{game.game_id}:winner",
             'game_id':game.game_id,'away':game.away_team,'home':game.home_team,
-            'selection':predicted,'win_probability':win_p,'fair_spread':fair_spread,
+            'selection':predicted,'win_probability':win_p,
+            'uncalibrated_win_probability':win_p_raw,'fair_spread':fair_spread,
             'fair_total':forecast.expected_total,'expected_margin':forecast.expected_margin,
             'expected_home_score':forecast.expected_home_score,
             'expected_away_score':forecast.expected_away_score,
