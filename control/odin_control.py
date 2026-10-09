@@ -572,11 +572,23 @@ def custom_parlay_snapshot(decision_ids: list[str]) -> dict:
     try:
         options = {}
         if report.get("model_version") and report.get("generated_at_utc"):
-            selections = {
-                str(item["pick_id"]): item
-                for item in _published_singles(report)
-                if item.get("pick_id")
+            # Private quote validation gets the ORIGINAL model probability
+            # from the same immutable report, without exposing it on the
+            # public picks-only status surface.
+            originals={
+                str(item.get("pick_id")):item.get("uncalibrated_win_probability")
+                for item in (report.get("model_picks") or [])
+                if isinstance(item,dict)
             }
+            selections={}
+            for item in _published_singles(report):
+                pick_id=item.get("pick_id")
+                if not pick_id:
+                    continue
+                copied=dict(item)
+                if str(pick_id) in originals and originals[str(pick_id)] is not None:
+                    copied["uncalibrated_win_probability"]=originals[str(pick_id)]
+                selections[str(pick_id)]=copied
             options = {
                 "report_model_version": str(report["model_version"]),
                 "published_at": str(report["generated_at_utc"]),
