@@ -652,3 +652,21 @@ def test_public_api_includes_odin_published_locks_without_new_math():
     exposed=public_status_payload({"ok":True,"report":{"singles":[],"lock_picks":locks}})
     assert exposed["report"]["lock_picks"]==locks
 
+
+def test_legacy_report_locks_are_attached_only_to_its_exact_sha256(monkeypatch,tmp_path):
+    from odin_control import _get_engine_published_lock_source
+    import odin_control
+    monkeypatch.setattr(odin_control,"REPORTS",tmp_path)
+    report={"model_version":"core+odin-adaptive","week":5,
+            "generated_at_utc":"2026-10-08T23:08:38Z"}
+    bundle={"source":"ODIN_ENGINE_PUBLISHED_REPORT_LOCKS",
+            "report_sha256":"correct-hash","model_version":report["model_version"],
+            "report_generated_at_utc":report["generated_at_utc"],"week":5,
+            "lock_picks":{"single":{"selection":"NE"},"parlay_2":None,"parlay_3":None}}
+    (tmp_path/"current-lock-picks.json").write_text(json.dumps(bundle))
+    assert _get_engine_published_lock_source(report,"correct-hash")["single"]["selection"]=="NE"
+    assert _get_engine_published_lock_source(report,"other-hash") is None
+    assert _get_engine_published_lock_source(dict(report,model_version="new-model"),"correct-hash") is None
+    assert _get_engine_published_lock_source(report,None) is None
+    assert _get_engine_published_lock_source(dict(report,lock_picks={"single":None}),"other-hash")=={"single":None}
+
