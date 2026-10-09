@@ -237,11 +237,13 @@ class Handler(BaseHTTPRequestHandler):
             ):
                 self._json({"ok": False, "error": "Choose 2 through 6 picks."}, HTTPStatus.BAD_REQUEST)
                 return
-        elif parsed.query:
+        elif parsed.query and parsed.path not in {"/", "/index.html"}:
             self._json({"ok": False, "error": "not found"}, HTTPStatus.NOT_FOUND)
             return
+        # Tracking query strings on the landing page are browser decoration,
+        # not ODIN API parameters. Never forward them to the private service.
         target = f"{UPSTREAM}{parsed.path or '/'}"
-        if parsed.query:
+        if parsed.path == "/api/odin-parlay" and parsed.query:
             target = f"{target}?{parsed.query}"
         try:
             with urlopen(Request(target, headers={"Accept": "*/*"}), timeout=10) as response:
