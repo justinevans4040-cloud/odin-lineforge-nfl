@@ -67,6 +67,7 @@ def public_status_payload(payload: dict) -> dict:
             "game_count",
             "avoid_count",
             "parlays",
+            "lock_picks",
             "report_id",
             "model_id",
             "source",
