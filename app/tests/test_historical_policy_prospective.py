@@ -32,7 +32,20 @@ class HistoricalProspectivePolicyTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.db = Database(Path(self.temp.name) / "odin.db")
-        self.db.migrate()
+        # Exact production table constraints; do not require a test-data
+        # copy of ODIN's full multi-gigabyte runtime schema.
+        con = self.db.connect()
+        try:
+            con.executescript("""
+                CREATE TABLE betting_policy_versions(
+                  policy_id TEXT PRIMARY KEY, created_at TEXT NOT NULL,
+                  status TEXT NOT NULL CHECK(status IN ('candidate','active','retired')),
+                  fingerprint TEXT NOT NULL UNIQUE, parameters_json TEXT NOT NULL,
+                  metrics_json TEXT NOT NULL
+                );
+            """)
+        finally:
+            con.close()
 
     def seed(self, name, status, fingerprint, params):
         with self.db.transaction() as con:
