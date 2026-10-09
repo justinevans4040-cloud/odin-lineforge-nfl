@@ -154,5 +154,4 @@ footer{position:static;margin-top:24px}
 .weekly-verification b{color:#c4f59e}.weekly-verification small{flex-basis:100%;color:#b1c3b4;line-height:1.4}
 @media(max-width:750px){.sb-team-probabilities{grid-template-columns:repeat(2,minmax(0,1fr))}.weekly-verification{grid-template-columns:1fr}.superbowl-live{padding:17px}}
 
-.odds-evidence-banner{margin:18px 0 20px;border:1px solid #b98845;border-left:5px solid #ffca69;border-radius:12px;background:#261a0f;padding:15px 17px;color:#ffe5af}.odds-evidence-banner strong{font-size:13px;letter-spacing:.7px}.odds-evidence-banner p{font-size:12px;line-height:1.65;margin:8px 0 0;color:#f4d9ab}
 
