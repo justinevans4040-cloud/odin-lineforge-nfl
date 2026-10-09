@@ -589,13 +589,14 @@ def test_futures_readonly_payload_is_projection_metadata_not_proprietary_math():
     assert "SECRET_PROPRIETARY_WEIGHTS" not in json.dumps(public)
 
 
-def test_betting_quote_timestamp_and_executability_warning_visible():
+def test_unrequested_odds_warning_card_is_absent():
     from pathlib import Path
     root=Path(__file__).parent
     html=(root/"static/index.html").read_text()
     script=(root/"static/app.js").read_text()
-    assert 'id="oddsEvidenceState"' in html
-    assert "NOT independently confirmed" in html
-    assert 'ageMinutes > 15' in script
-    assert "bet acceptance have NOT been independently verified" in script
-
+    style=(root/"static/style.css").read_text()
+    assert 'id="oddsEvidenceState"' not in html
+    assert "oddsEvidence" not in script
+    assert ".odds-evidence-banner" not in style
+    assert 'id="superbowlLiveTitle"' in html
+    assert 'id="runButton"' in html or "RUN NFL ENGINE" in html
