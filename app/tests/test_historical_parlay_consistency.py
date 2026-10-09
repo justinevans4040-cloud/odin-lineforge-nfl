@@ -52,6 +52,21 @@ class HistoricalParlayConsistencyTests(unittest.TestCase):
         self.assertAlmostEqual(entry[3],w1*w2)
         self.assertAlmostEqual(entry[4],(w1+.04)*(w2+.1)-w1*w2)
 
+    def test_mixed_tie_and_loss_is_a_decisive_parlay_loss(self):
+        rows={}
+        weeks={
+            (2023,1):[(.7,"TIED_GAME",.02,False,True),
+                      (.65,"LOST_GAME",.05,False,False)],
+            (2023,2):[(.7,"TIED_GAME",.02,False,True),
+                      (.65,"WON_GAME",.05,True,False)],
+        }
+        _add_parlays(rows,weeks,1.)
+        tickets=rows["parlay_2"]
+        self.assertEqual(len(tickets),1)
+        self.assertEqual((tickets[0][0],tickets[0][1]),(2023,1))
+        self.assertEqual(tickets[0][5],0)
+        self.assertGreater(tickets[0][4],0)
+
 
 if __name__ == "__main__":
     unittest.main()
