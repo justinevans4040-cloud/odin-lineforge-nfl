@@ -155,6 +155,37 @@ def _brier(rows,slope):
     return score/wsum if wsum else None
 
 
+
+def _paired_week_confidence(rows, slope):
+    """Conservative paired out-of-time error gain, grouping research grid by week.
+
+    Same-week / same-game research lines are dependent: no pretending that
+    each synthetic spread/total threshold is an independent historical bet.
+    Require positive 95% lower confidence bound, not just tiny mean gain.
+    """
+    from statistics import fmean,stdev
+    from math import sqrt
+    by_week=defaultdict(list)
+    for season,week,gid,win,push,y,weight in rows:
+        risk=1.0-push
+        baseline=(win/risk-y)**2
+        adjusted=(conditional_calibration(win,push,slope)/risk-y)**2
+        by_week[season,week].append((baseline-adjusted,weight))
+    gains=[
+        sum(gain*weight for gain,weight in items)/sum(weight for _,weight in items)
+        for _,items in sorted(by_week.items()) if sum(weight for _,weight in items)>0
+    ]
+    if len(gains)<30:
+        return {"independent_week_groups":len(gains),"mean_brier_gain":None,
+                "lower_95pct_gain":None,"credible_improvement":False}
+    mean=fmean(gains)
+    se=stdev(gains)/sqrt(len(gains))
+    lower=mean-1.96*se
+    return {"independent_week_groups":len(gains),
+            "mean_brier_gain":mean,"lower_95pct_gain":lower,
+            "credible_improvement":lower>0.0001}
+
+
 def _eligible_samples(rows):
     train=[r for r in rows if r[0]<=TRAIN_LAST_SEASON]
     test=[r for r in rows if r[0] in HOLDOUT_SEASONS]
@@ -187,13 +218,16 @@ def assess_historical(db, *,activate=False):
         fit=min(SLOPES,key=lambda slope:(_brier(train,slope),abs(1-slope)))
         original=_brier(test,1.0)
         challenger=_brier(test,fit)
+        statistical=_paired_week_confidence(test,fit)
         valid=(ntrain>=40 and ntest>=10 and len(seasons)>=5
-               and challenger is not None and challenger<original-0.0001)
+               and challenger is not None and challenger<original-0.0001
+               and statistical["credible_improvement"])
         result["categories"][name]={"train_games":ntrain,"test_games":ntest,
            "train_rows":len(train),"test_rows":len(test),
            "fitted_slope":fit,"baseline_test_brier":original,
            "challenger_test_brier":challenger,"improvement":original-challenger,
-           "validated":valid,"train_seasons":seasons}
+           "validated":valid,"train_seasons":seasons,
+           "paired_week_confidence":statistical}
         if valid:result["parameters"][name]={"logit_slope":fit,"log_odds_offset":0.0,
            "training_samples":ntrain,"validation_samples":ntest,"evidence":"HISTORICAL_REPLAY_OUT_OF_TIME"}
     winner_slope=result["parameters"].get("h2h",{}).get("logit_slope",1.0)
@@ -207,21 +241,24 @@ def assess_historical(db, *,activate=False):
         fit=min(SLOPES,key=lambda slope:(_brier(train,slope),abs(1-slope)))
         original=_brier(test,1.0)
         challenger=_brier(test,fit)
+        statistical=_paired_week_confidence(test,fit)
         valid=(ntrain>=40 and ntest>=10 and len(seasons)>=5
-               and challenger is not None and challenger<original-0.0001)
+               and challenger is not None and challenger<original-0.0001
+               and statistical["credible_improvement"])
         result["categories"][name]={"train_games":ntrain,"test_games":ntest,
           "train_rows":len(train),"test_rows":len(test),
           "fitted_slope":fit,"baseline_test_brier":original,
           "challenger_test_brier":challenger,
           "improvement":original-challenger,
-          "validated":valid,"train_seasons":seasons}
+          "validated":valid,"train_seasons":seasons,
+          "paired_week_confidence":statistical}
         if valid:
             result["parameters"][name]={"logit_slope":fit,"log_odds_offset":0.0,
                 "training_samples":ntrain,"validation_samples":ntest,
                 "evidence":"HISTORICAL_REPLAY_OUT_OF_TIME"}
     result["categories_validated"]=sorted(result["parameters"])
     result["fingerprint"]=sha256(json.dumps(
-         {"label":"ODIN_HISTORICAL_CALIBRATION_V1",
+         {"label":"ODIN_HISTORICAL_CALIBRATION_V2_PAIRED_WEEK_CONFIDENCE",
           "games":[(gid,record[0],record[1],record[4],record[5]) for gid,record in sorted(games.items())],
           "scores":result["categories"]},
          sort_keys=True,separators=(",",":")).encode()).hexdigest()
