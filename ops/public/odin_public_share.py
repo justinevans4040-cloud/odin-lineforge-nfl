@@ -268,13 +268,30 @@ class Handler(BaseHTTPRequestHandler):
     def _parlay_rate_allowed(self) -> bool:
         return self._within_rate_limit(self._parlay_request_times,PARLAY_RATE_LIMIT_REQUESTS)
 
-    def _within_rate_limit(self,times: deque[float],limit: int) -> bool:
-        now = time.monotonic()
-        cutoff = now - RATE_LIMIT_WINDOW_SECONDS
+    def _within_rate_limit(self,buckets:dict[str,deque[float]],limit:int) -> bool:
+        import ipaddress
+        remote=str(self.client_address[0])
+        forwarded=str(self.headers.get("X-Forwarded-For","")).split(",")[0].strip()
+        client=remote
+        if remote in ("127.0.0.1","::1") and forwarded:
+            try:
+                client=str(ipaddress.ip_address(forwarded))
+            except ValueError:
+                pass
+        now=time.monotonic()
+        cutoff=now-RATE_LIMIT_WINDOW_SECONDS
         with self._rate_lock:
-            while times and times[0] < cutoff:
+            # Limit memory even when remote clients repeatedly change IPs.
+            if len(buckets)>4096:
+                for key,old in list(buckets.items()):
+                    if not old or old[-1]<cutoff:
+                        del buckets[key]
+                if len(buckets)>4096 and client not in buckets:
+                    return False
+            times=buckets.setdefault(client,deque())
+            while times and times[0]<cutoff:
                 times.popleft()
-            if len(times) >= limit:
+            if len(times)>=limit:
                 return False
             times.append(now)
             return True
