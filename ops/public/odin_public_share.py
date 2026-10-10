@@ -85,7 +85,7 @@ def public_status_payload(payload: dict) -> dict:
     locks=report.get("lock_picks") or {}
     clean_report["lock_picks"]={
         k:redact(locks.get(k),safe_ticket)
-        for k in ("single","parlay_2","parlay_3")
+        for k in ("single","parlay_2","parlay_3") if k in locks
     }
     clean_report["singles"] = singles
     return {
