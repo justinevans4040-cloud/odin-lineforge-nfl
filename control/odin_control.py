@@ -323,16 +323,28 @@ def _published_singles(report: dict) -> list[dict]:
     ))
 
 
-def _active_learning_version() -> str | None:
-    database = ODIN_ROOT / "data" / "odin_nfl.sqlite3"
+def _active_model_version() -> str:
+    """Match ModelRegistry precedence and include committed live WAL updates."""
+    db = ODIN_ROOT / "data" / "odin_nfl.sqlite3"
     try:
-        # The read-only control sandbox cannot write WAL sidecars.
-        with sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro&immutable=1", uri=True, timeout=1) as con:
-            row = con.execute(
+        with sqlite3.connect(
+            f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=2
+        ) as con:
+            adaptive = con.execute(
                 "SELECT version FROM model_versions WHERE status='active' "
                 "AND model_type='adaptive_factor' ORDER BY created_at DESC LIMIT 1"
             ).fetchone()
-            return str(row[0]) if row is not None else None
+            if adaptive:
+                return "nfl-core-baseline-0.3+" + str(adaptive[0])
+            incumbent = con.execute(
+                "SELECT version, model_type FROM model_versions "
+                "WHERE status='active' ORDER BY promoted_at DESC LIMIT 1"
+            ).fetchone()
+            if incumbent:
+                if incumbent[1] in ("learned_margin", "learned_structural"):
+                    return str(incumbent[0])
+                return "UNVERIFIABLE_ENGINE_MODEL"
+            return "nfl-core-baseline-0.3"
     except (sqlite3.Error, OSError):
         return "UNVERIFIABLE_ENGINE_MODEL"
 
