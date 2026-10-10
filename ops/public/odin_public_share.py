@@ -203,7 +203,7 @@ function betRow(p, index) {""")
     replace_once('    latestSingles = singles;', '    latestSingles = singles;\n    renderLockPicks(verified ? report.lock_picks : null);')
     replace_once('    $("publishedSingles").textContent = String(singles.length);\n','')
     replace_once('    $("publishedParlays").textContent = String(parlays.length);\n','')
-    start=script.index('    $("engineState").textContent = "CONNECTION LOST";')
+    # The public footer must not reveal the engine's operating state.\n    script=script.replace('ODIN engine running','ODIN PICKS').replace('OUTDATED MODEL: predictions temporarily withheld','ODIN PICKS').replace('Verified Ichabod output','ODIN PICKS')\n    start=script.index('    $("engineState").textContent = "CONNECTION LOST";')
     end=script.index('    $("singleCount").textContent = "0";',start)
     script=script[:start]+'''    renderLockPicks(null);
 '''+script[end:]
