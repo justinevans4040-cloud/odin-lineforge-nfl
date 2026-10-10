@@ -163,8 +163,9 @@ class MarketEvaluator:
                 # Odds are deliberately fetched AFTER costly score
                 # simulation. Do not expire an actual fresh quote merely
                 # because an earlier game's forecast took >10 minutes.
-                and datetime.now(timezone.utc) - timedelta(hours=3) <= as_utc(q.observed_at)
-                and as_utc(q.observed_at) <= datetime.now(timezone.utc) + timedelta(minutes=2)
+                and (q.source=='demo' or (
+                    datetime.now(timezone.utc)-timedelta(hours=3) <= as_utc(q.observed_at)
+                    <= datetime.now(timezone.utc)+timedelta(minutes=2)))
             ))
         ]
         game = self.database.one('SELECT home_team,away_team FROM games WHERE game_id=?',(forecast.game_id,))
