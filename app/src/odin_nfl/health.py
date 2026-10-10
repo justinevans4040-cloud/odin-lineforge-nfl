@@ -125,6 +125,17 @@ def verify_completed_game_coverage(db: Database, scores_path) -> dict[str, int]:
         seasons.add(int(payload["season"]))
     if not seasons:
         raise RuntimeError("final-score payload missing season context")
+    supplied_weeks=payload.get("weeks")
+    if supplied_weeks is not None:
+        if not isinstance(supplied_weeks,list) or not supplied_weeks:
+            raise RuntimeError("invalid or empty published final-score week scope")
+        scoped_weeks={int(week) for week in supplied_weeks}
+    else:
+        # A single-week event feed is not evidence that every other week
+        # was queried. Infer only its explicitly represented game weeks.
+        scoped_weeks={int(row["week"]) for row in finals if row.get("week") is not None}
+    if not scoped_weeks or any(week<1 or week>18 for week in scoped_weeks):
+        raise RuntimeError("final-score feed lacks a valid verified week scope")
     now = datetime.now(timezone.utc)
     scheduled_missing = []
     for season in sorted(seasons):
@@ -140,7 +151,7 @@ def verify_completed_game_coverage(db: Database, scores_path) -> dict[str, int]:
                 complete = as_utc(str(game["commence_time"]), kickoff=True) + timedelta(hours=6) < now
             except (ValueError, TypeError):
                 complete = True
-            if complete and str(game["game_id"]) not in observed_game_ids:
+            if int(game["week"]) in scoped_weeks and complete and str(game["game_id"]) not in observed_game_ids:
                 scheduled_missing.append(str(game["game_id"]))
     if scheduled_missing:
         raise RuntimeError(

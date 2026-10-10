@@ -93,7 +93,11 @@ def build_report_from_db(db: Database, week: int) -> WeeklyReport:
         except ValueError:
             pass
     tickets=filter_publishable_parlays(tickets)
-    return build_weekly_report(week,forecasts,decisions,tickets)
+    # Reconstructed reports must reuse the identical probability policy that
+    # priced the persisted market decisions; never silently emit raw odds.
+    from .betting_optimizer import active_parameters
+    return build_weekly_report(
+        week,forecasts,decisions,tickets,betting_policy=active_parameters(db))
 
 
 def run_demo_week(db: Database, reports_dir: Path, week: int=1) -> WeeklyReport:

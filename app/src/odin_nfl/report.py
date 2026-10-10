@@ -14,7 +14,7 @@ from .market import MarketDecision
 from .parlays import ParlayTicket
 from .publish_guard import parlay_publishable
 from .custom_parlay import fair_american
-from .betting_optimizer import calibrate_market_probability
+from .betting_optimizer import calibrate_market_probability, calibrate_market_side_probability
 from .lock_picks import select_lock_picks
 
 
@@ -129,8 +129,10 @@ def build_weekly_report(
         predicted = game.home_team if forecast.home_win_probability >= .5 else game.away_team
         win_p_raw = (forecast.home_win_probability if predicted == game.home_team
                      else 1-forecast.home_win_probability-forecast.simulation.push_probability)
-        win_p = calibrate_market_probability(
-            win_p_raw,forecast.simulation.push_probability,(betting_policy or {}).get('h2h'))
+        push=forecast.simulation.push_probability
+        win_p=calibrate_market_side_probability(
+            win_p_raw,push,(betting_policy or {}).get('h2h'),
+            opposing=(predicted==game.away_team))
         fair_spread = -forecast.expected_margin if predicted == game.home_team else forecast.expected_margin
         confidence = 'STRONG MODEL PICK' if win_p >= .62 else 'MODEL PICK' if win_p >= .56 else 'LOW-CONFIDENCE PICK'
         lines.append(
@@ -147,7 +149,8 @@ def build_weekly_report(
         model_picks.append({
             'pick_id':f"model:{game.game_id}:winner",
             'game_id':game.game_id,'away':game.away_team,'home':game.home_team,
-            'selection':predicted,'win_probability':win_p,'fair_spread':fair_spread,
+            'selection':predicted,'win_probability':win_p,
+            'uncalibrated_win_probability':win_p_raw,'fair_spread':fair_spread,
             'fair_total':forecast.expected_total,'expected_margin':forecast.expected_margin,
             'expected_home_score':forecast.expected_home_score,
             'expected_away_score':forecast.expected_away_score,
@@ -217,6 +220,9 @@ def build_weekly_report(
     )
 
     data = {
+        # New pregame publications record the at-risk push mass in the
+        # immutable prediction ledger, without rewriting legacy pick IDs.
+        'ledger_schema_version':2,
         'week':week,
         'season_type':(season_type or 'REG').upper(),
         'generated_at_utc':now_utc.isoformat().replace('+00:00','Z'),

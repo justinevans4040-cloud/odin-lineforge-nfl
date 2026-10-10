@@ -323,16 +323,28 @@ def _published_singles(report: dict) -> list[dict]:
     ))
 
 
-def _active_learning_version() -> str | None:
-    database = ODIN_ROOT / "data" / "odin_nfl.sqlite3"
+def _active_model_version() -> str:
+    """Match ModelRegistry precedence and include committed live WAL updates."""
+    db = ODIN_ROOT / "data" / "odin_nfl.sqlite3"
     try:
-        # The read-only control sandbox cannot write WAL sidecars.
-        with sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro&immutable=1", uri=True, timeout=1) as con:
-            row = con.execute(
+        with sqlite3.connect(
+            f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=2
+        ) as con:
+            adaptive = con.execute(
                 "SELECT version FROM model_versions WHERE status='active' "
                 "AND model_type='adaptive_factor' ORDER BY created_at DESC LIMIT 1"
             ).fetchone()
-            return str(row[0]) if row is not None else None
+            if adaptive:
+                return "nfl-core-baseline-0.3+" + str(adaptive[0])
+            incumbent = con.execute(
+                "SELECT version, model_type FROM model_versions "
+                "WHERE status='active' ORDER BY promoted_at DESC LIMIT 1"
+            ).fetchone()
+            if incumbent:
+                if incumbent[1] in ("learned_margin", "learned_structural"):
+                    return str(incumbent[0])
+                return "UNVERIFIABLE_ENGINE_MODEL"
+            return "nfl-core-baseline-0.3"
     except (sqlite3.Error, OSError):
         return "UNVERIFIABLE_ENGINE_MODEL"
 
@@ -483,9 +495,12 @@ def snapshot() -> dict:
     games = report.get("games") or []
     # Only the published Ichabod engine owns probability, line, and EV math.
     # Avoid treating a prior model's report as this model's output.
-    current_learning = _active_learning_version()
-    report_learning = report.get("learning_version") if report.get("learning_applied") else None
-    stale_model = bool(report) and current_learning != report_learning
+    active_version = _active_model_version()
+    report_version = str(report.get("model_version") or "")
+    stale_model = bool(report) and (
+        active_version == "UNVERIFIABLE_ENGINE_MODEL"
+        or active_version != report_version
+    )
     singles = [] if stale_model else _published_singles(report)
     raw_parlays = {} if stale_model else (report.get("parlays") or {})
     if isinstance(raw_parlays, dict):
@@ -572,11 +587,23 @@ def custom_parlay_snapshot(decision_ids: list[str]) -> dict:
     try:
         options = {}
         if report.get("model_version") and report.get("generated_at_utc"):
-            selections = {
-                str(item["pick_id"]): item
-                for item in _published_singles(report)
-                if item.get("pick_id")
+            # Private quote validation gets the ORIGINAL model probability
+            # from the same immutable report, without exposing it on the
+            # public picks-only status surface.
+            originals={
+                str(item.get("pick_id")):item.get("uncalibrated_win_probability")
+                for item in (report.get("model_picks") or [])
+                if isinstance(item,dict)
             }
+            selections={}
+            for item in _published_singles(report):
+                pick_id=item.get("pick_id")
+                if not pick_id:
+                    continue
+                copied=dict(item)
+                if str(pick_id) in originals and originals[str(pick_id)] is not None:
+                    copied["uncalibrated_win_probability"]=originals[str(pick_id)]
+                selections[str(pick_id)]=copied
             options = {
                 "report_model_version": str(report["model_version"]),
                 "published_at": str(report["generated_at_utc"]),

@@ -67,6 +67,26 @@ def public_status_payload(payload: dict) -> dict:
             "source_version_match",
         )
     }
+    safe_leg = frozenset(("pick_id","game_id","selection","label",
+                          "odin_probability","odin_odds","kickoff_at_utc","push_probability"))
+    safe_ticket = frozenset(("label","legs","odin_probability","odin_odds",
+                             "push_probability","pick_id","game_id",
+                             "selection","kickoff_at_utc"))
+    def redact(item,allowed):
+        if not isinstance(item,dict):
+            return None
+        result={key:item[key] for key in allowed if key in item}
+        if isinstance(item.get("legs"),list):
+            result["legs"]=[x for x in
+                (redact(leg,safe_leg) for leg in item["legs"]) if x]
+        return result
+    clean_report["parlays"]=[x for x in
+        (redact(p,safe_ticket) for p in report.get("parlays") or []) if x]
+    locks=report.get("lock_picks") or {}
+    clean_report["lock_picks"]={
+        k:redact(locks.get(k),safe_ticket)
+        for k in ("single","parlay_2","parlay_3") if k in locks
+    }
     clean_report["singles"] = singles
     return {
         "ok": bool(payload.get("ok")),
@@ -183,7 +203,7 @@ function betRow(p, index) {""")
     replace_once('    latestSingles = singles;', '    latestSingles = singles;\n    renderLockPicks(verified ? report.lock_picks : null);')
     replace_once('    $("publishedSingles").textContent = String(singles.length);\n','')
     replace_once('    $("publishedParlays").textContent = String(parlays.length);\n','')
-    start=script.index('    $("engineState").textContent = "CONNECTION LOST";')
+    # The public footer must not reveal the engine's operating state.\n    script=script.replace('ODIN engine running','ODIN PICKS').replace('OUTDATED MODEL: predictions temporarily withheld','ODIN PICKS').replace('Verified Ichabod output','ODIN PICKS')\n    start=script.index('    $("engineState").textContent = "CONNECTION LOST";')
     end=script.index('    $("singleCount").textContent = "0";',start)
     script=script[:start]+'''    renderLockPicks(null);
 '''+script[end:]
@@ -236,8 +256,8 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "ODIN"
     sys_version = ""
     _rate_lock = threading.Lock()
-    _request_times: deque[float] = deque()
-    _parlay_request_times: deque[float] = deque()
+    _request_times: dict[str,deque[float]] = {}
+    _parlay_request_times: dict[str,deque[float]] = {}
 
     def version_string(self) -> str:
         return "ODIN"
@@ -248,13 +268,30 @@ class Handler(BaseHTTPRequestHandler):
     def _parlay_rate_allowed(self) -> bool:
         return self._within_rate_limit(self._parlay_request_times,PARLAY_RATE_LIMIT_REQUESTS)
 
-    def _within_rate_limit(self,times: deque[float],limit: int) -> bool:
-        now = time.monotonic()
-        cutoff = now - RATE_LIMIT_WINDOW_SECONDS
+    def _within_rate_limit(self,buckets:dict[str,deque[float]],limit:int) -> bool:
+        import ipaddress
+        remote=str(self.client_address[0])
+        forwarded=str(self.headers.get("X-Forwarded-For","")).split(",")[0].strip()
+        client=remote
+        if remote in ("127.0.0.1","::1") and forwarded:
+            try:
+                client=str(ipaddress.ip_address(forwarded))
+            except ValueError:
+                pass
+        now=time.monotonic()
+        cutoff=now-RATE_LIMIT_WINDOW_SECONDS
         with self._rate_lock:
-            while times and times[0] < cutoff:
+            # Limit memory even when remote clients repeatedly change IPs.
+            if len(buckets)>4096:
+                for key,old in list(buckets.items()):
+                    if not old or old[-1]<cutoff:
+                        del buckets[key]
+                if len(buckets)>4096 and client not in buckets:
+                    return False
+            times=buckets.setdefault(client,deque())
+            while times and times[0]<cutoff:
                 times.popleft()
-            if len(times) >= limit:
+            if len(times)>=limit:
                 return False
             times.append(now)
             return True

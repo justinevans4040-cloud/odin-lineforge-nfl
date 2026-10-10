@@ -63,6 +63,47 @@ class PublicPicksOnlyContract(unittest.TestCase):
             self.assertNotIn(forbidden,output["report"])
         self.assertNotIn("SECRET",str(output))
 
+    def test_no_nested_private_metadata(self):
+        report={
+            "parlays":[{
+                "odin_probability":.30,"push_probability":.02,
+                "calibration_status":"PRIVATE","dependence_method":"INTERNAL",
+                "legs":[{"pick_id":"x","label":"X","private_path":"/secret"}],
+            }],
+            "lock_picks":{
+                "single":{"pick_id":"x","odin_probability":.6,
+                          "learning_coefficients":[1.0]},
+                "parlay_2":None,"parlay_3":None,
+            },
+        }
+        published=share.public_status_payload({"report":report})
+        text=str(published)
+        for forbidden in ("PRIVATE","INTERNAL","private_path",
+                          "learning_coefficients","/secret"):
+            self.assertNotIn(forbidden,text)
+
+    def test_visitors_have_isolated_rate_limits(self):
+        import threading
+        share.Handler._request_times={}
+        share.Handler._parlay_request_times={}
+        share.Handler._rate_lock=threading.Lock()
+        def visitor(addr):
+            x=share.Handler.__new__(share.Handler)
+            x.client_address=(addr,1234)
+            x.headers={}
+            return x
+        a,b=visitor("192.0.2.11"),visitor("192.0.2.12")
+        for _ in range(share.RATE_LIMIT_REQUESTS):
+            self.assertTrue(a._rate_allowed())
+        self.assertFalse(a._rate_allowed())
+        self.assertTrue(b._rate_allowed())
+
+    def test_public_footer_does_not_report_engine_state(self):
+        script=share._picks_only_js(share._mirror_js_without_controls(self.private_js))
+        self.assertNotIn("ODIN engine running",script)
+        self.assertNotIn("OUTDATED MODEL: predictions temporarily withheld",script)
+        self.assertNotIn("Verified Ichabod output",script)
+
     def test_public_cannot_invoke_engine(self):
         self.assertEqual(share.HOST,"127.0.0.1")
         self.assertNotIn("/api/run",share.ALLOWED_GET_PATHS)

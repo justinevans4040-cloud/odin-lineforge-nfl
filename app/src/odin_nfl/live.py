@@ -9,6 +9,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 from typing import Any, Iterable, Mapping, Protocol, Sequence
 
 from .audit import AuditWriter
@@ -82,7 +83,8 @@ class LiveScheduleGame:
 def detect_active_week(rows: Any, *, season: int, season_type: str, today: date | None = None) -> int:
     """Select the current/upcoming NFL week from schedule dates without market data."""
     phase=season_type.upper()
-    day=today or datetime.now(timezone.utc).date()
+    # NFL schedule gameday uses league-local calendar days, not UTC dates.
+    day=today or datetime.now(ZoneInfo('America/Los_Angeles')).date()
     grouped: dict[int,list[date]] = defaultdict(list)
     for row in _to_records(rows):
         if int(_float(row.get('season'),-1)) != int(season):
@@ -113,7 +115,7 @@ def detect_active_week(rows: Any, *, season: int, season_type: str, today: date 
         week=max(active,key=lambda x:x[0])[2]
         cur_max=max(item[1] for item in ranges if item[2]==week)
         has_next=any(item[2]==week+1 for item in ranges)
-        if has_next and day>=cur_max:
+        if has_next and day>cur_max:
             return week+1
         return week
     upcoming=[item for item in ranges if item[0] > day]

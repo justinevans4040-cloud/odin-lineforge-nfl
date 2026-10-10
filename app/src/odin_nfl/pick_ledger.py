@@ -39,14 +39,21 @@ def score(db, part):
 
 
 def entries(report):
+    # Existing archived v1 receipts are immutable: never rewrite their
+    # entry hashes when improving new-generation grading evidence.
+    modern=int(report.get("ledger_schema_version",1))>=2
+    def with_push(entry,pick):
+        if modern and pick.get("push_probability") is not None:
+            entry["push_probability"]=float(pick["push_probability"])
+        return entry
     for p in report.get("model_picks", []):
-        yield dict(game_id=p["game_id"], category="winner", selection=p["selection"],
-                   fair_probability=p.get("win_probability"), line=None, price_american=None)
+        yield with_push(dict(game_id=p["game_id"], category="winner", selection=p["selection"],
+                   fair_probability=p.get("win_probability"), line=None, price_american=None),p)
     for p in report.get("straight_picks", []):
         if p.get("market_type") in ("h2h", "spreads", "totals"):
-            yield dict(game_id=p["game_id"], category=p["market_type"], selection=p["selection"],
+            yield with_push(dict(game_id=p["game_id"], category=p["market_type"], selection=p["selection"],
                        fair_probability=p.get("fair_probability"), line=p.get("line"),
-                       price_american=p.get("price_american"), sportsbook=p.get("sportsbook"))
+                       price_american=p.get("price_american"), sportsbook=p.get("sportsbook")),p)
     for n, p in (report.get("parlays") or {}).items():
         if not p or not (2 <= int(n) <= 6):
             continue
@@ -58,8 +65,8 @@ def entries(report):
                 break
             legs.append(dict(game_id=ident[6:-7], category="winner", selection=label[:-7].split()[-1], line=None))
         if len(legs) == int(n):
-            yield dict(game_id=legs[0]["game_id"], category="parlay_"+str(n), selection="PARLAY",
-                       legs=legs, fair_probability=p.get("odin_probability"), line=None, price_american=None)
+            yield with_push(dict(game_id=legs[0]["game_id"], category="parlay_"+str(n), selection="PARLAY",
+                       legs=legs, fair_probability=p.get("odin_probability"), line=None, price_american=None),p)
 
 
 class PublishedPickLedger:
@@ -120,14 +127,18 @@ class PublishedPickLedger:
             # In particular ODIN's July 28 Week 1 report falsely references
             # the adaptive model first created on September 15, 2026.
             model=str(row["model_version"])
-            version=model.split("+",1)[1] if "+" in model else None
-            model_in_future=False
-            if version is not None and version.startswith('adaptive-factors-'):
-                known=self.db.one(
-                    "SELECT created_at FROM model_versions WHERE version=?", (version,)
-                )
-                model_in_future=(known is None or as_utc(str(known["created_at"])) >
-                                 as_utc(row["report_generated_at"]))
+            # Validate every registry-backed learned model, not just
+            # adaptive-factor suffixes. A postdated model cannot have
+            # generated an older purportedly immutable pregame prediction.
+            version=model.split("+",1)[1] if "+" in model else model
+            known=self.db.one(
+                "SELECT created_at FROM model_versions WHERE version=?", (version,)
+            )
+            model_in_future=bool(
+                (known is None and version.startswith('adaptive-factors-'))
+                or (known is not None and as_utc(str(known["created_at"])) >
+                    as_utc(row["report_generated_at"]))
+            )
             if model_in_future:
                 # Preserve compatibility with existing persisted CHECK enum:
                 # store the excluded grade, annotate reason precisely, and
@@ -197,7 +208,8 @@ class PublishedPickLedger:
                   json_extract(p.selection_json,'$.selection'),
                   COALESCE(CAST(json_extract(p.selection_json,'$.line') AS TEXT),'NO_LINE'),
                   COALESCE(json_extract(p.selection_json,'$.legs'),'NO_LEGS')
-                 ORDER BY p.report_generated_at DESC,p.pick_id DESC
+                 ORDER BY CASE WHEN g.grade IN ('WIN','LOSS','PUSH') THEN 0 ELSE 1 END,
+                          p.report_generated_at DESC,p.pick_id DESC
                ) AS rn
               FROM published_predictions p
               JOIN prediction_grades g ON g.pick_id=p.pick_id

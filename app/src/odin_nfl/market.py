@@ -10,7 +10,7 @@ from typing import Iterable
 from .db import Database
 from .domain import MarketQuote, american_to_decimal, american_to_probability, canonical_json, remove_vig, sha256_json
 from .core import CoreForecast
-from .betting_optimizer import active_parameters, calibrate_market_probability
+from .betting_optimizer import active_parameters, calibrate_market_side_probability
 from .temporal import as_utc
 
 
@@ -160,7 +160,12 @@ class MarketEvaluator:
             and quote_is_executable(q.sportsbook)
             and (kickoff is None or (
                 kickoff - timedelta(days=14) <= as_utc(q.observed_at) < kickoff
-                and as_utc(q.observed_at) <= forecast_created + timedelta(minutes=10)
+                # Odds are deliberately fetched AFTER costly score
+                # simulation. Do not expire an actual fresh quote merely
+                # because an earlier game's forecast took >10 minutes.
+                and (q.source in ('demo','fixture') or (
+                    datetime.now(timezone.utc)-timedelta(hours=3) <= as_utc(q.observed_at)
+                    <= datetime.now(timezone.utc)+timedelta(minutes=2)))
             ))
         ]
         game = self.database.one('SELECT home_team,away_team FROM games WHERE game_id=?',(forecast.game_id,))
@@ -191,7 +196,13 @@ class MarketEvaluator:
                                VALUES(?,?,?,?,?,?,?,?,?)''',
                             (qid,q.game_id,q.market_type,q.selection,q.sportsbook,q.price_american,q.line,q.observed_at,q.source))
                 fair,push = self._fair(forecast,q,str(game['home_team']),str(game['away_team']))
-                fair=calibrate_market_probability(fair,push,policy.get(q.market_type))
+                # Apply an offset in one canonical direction per market.
+                # Opposing sides must sum to 1 - push, never to >100%.
+                opposite=(q.market_type in ('h2h','spreads') and
+                          q.selection==str(game['away_team'])) or (
+                          q.market_type=='totals' and q.selection.lower()=='under')
+                fair=calibrate_market_side_probability(
+                    fair,push,policy.get(q.market_type),opposing=opposite)
                 market_p = no_vig.get(qid)
                 edge = fair-market_p if market_p is not None else None
                 decimal = american_to_decimal(q.price_american)
