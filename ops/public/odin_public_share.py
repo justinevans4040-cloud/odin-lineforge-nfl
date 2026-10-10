@@ -67,6 +67,26 @@ def public_status_payload(payload: dict) -> dict:
             "source_version_match",
         )
     }
+    safe_leg = frozenset(("pick_id","game_id","selection","label",
+                          "odin_probability","odin_odds","kickoff_at_utc","push_probability"))
+    safe_ticket = frozenset(("label","legs","odin_probability","odin_odds",
+                             "push_probability","pick_id","game_id",
+                             "selection","kickoff_at_utc"))
+    def redact(item,allowed):
+        if not isinstance(item,dict):
+            return None
+        result={key:item[key] for key in allowed if key in item}
+        if isinstance(item.get("legs"),list):
+            result["legs"]=[x for x in
+                (redact(leg,safe_leg) for leg in item["legs"]) if x]
+        return result
+    clean_report["parlays"]=[x for x in
+        (redact(p,safe_ticket) for p in report.get("parlays") or []) if x]
+    locks=report.get("lock_picks") or {}
+    clean_report["lock_picks"]={
+        k:redact(locks.get(k),safe_ticket)
+        for k in ("single","parlay_2","parlay_3")
+    }
     clean_report["singles"] = singles
     return {
         "ok": bool(payload.get("ok")),
