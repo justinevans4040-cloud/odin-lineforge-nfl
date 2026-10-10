@@ -256,8 +256,8 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "ODIN"
     sys_version = ""
     _rate_lock = threading.Lock()
-    _request_times: deque[float] = deque()
-    _parlay_request_times: deque[float] = deque()
+    _request_times: dict[str,deque[float]] = {}
+    _parlay_request_times: dict[str,deque[float]] = {}
 
     def version_string(self) -> str:
         return "ODIN"
