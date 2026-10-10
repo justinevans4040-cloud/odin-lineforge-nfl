@@ -483,9 +483,12 @@ def snapshot() -> dict:
     games = report.get("games") or []
     # Only the published Ichabod engine owns probability, line, and EV math.
     # Avoid treating a prior model's report as this model's output.
-    current_learning = _active_learning_version()
-    report_learning = report.get("learning_version") if report.get("learning_applied") else None
-    stale_model = bool(report) and current_learning != report_learning
+    active_version = _active_model_version()
+    report_version = str(report.get("model_version") or "")
+    stale_model = bool(report) and (
+        active_version == "UNVERIFIABLE_ENGINE_MODEL"
+        or active_version != report_version
+    )
     singles = [] if stale_model else _published_singles(report)
     raw_parlays = {} if stale_model else (report.get("parlays") or {})
     if isinstance(raw_parlays, dict):
