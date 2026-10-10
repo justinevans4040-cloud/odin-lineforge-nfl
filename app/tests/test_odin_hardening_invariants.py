@@ -9,6 +9,37 @@ from odin_nfl.settlement import _resolve_game_id
 
 
 class HardeningCoreTests(unittest.TestCase):
+    def test_single_week_final_feed_respects_partial_week_scope(self):
+        from odin_nfl.db import Database
+        from odin_nfl.health import verify_completed_game_coverage
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as td:
+            db=Database(Path(td)/"evidence.sqlite")
+            db.migrate()
+            with db.transaction() as con:
+                for week,name in ((3,"BUF"),(4,"SEA")):
+                    gid=f"g{week}"
+                    con.execute("INSERT INTO games VALUES(?,?,?,?,?,?,?)",
+                                (gid,week,2026,"2026-09-01T01:00:00Z",
+                                 name,"NYJ",""))
+                    con.execute("INSERT INTO game_metadata(game_id,season_type) VALUES(?,'REG')",(gid,))
+                    con.execute("INSERT INTO settlements VALUES(?,?,?,?,?,?)",
+                                ("s"+gid,gid,24,20,"2026-10-08T01:00:00Z",1))
+            data={"season":2026,"games":[{
+                "game_id":"g4","season":2026,"week":4,"season_type":"REG",
+                "home_team":"SEA","away_team":"NYJ",
+                "status":"STATUS_FINAL","home_score":24,"away_score":20,
+            }]}
+            file=Path(td)/"week4.json"
+            file.write_text(json.dumps(data))
+            result=verify_completed_game_coverage(db,file)
+            self.assertEqual(result["final_scores_checked"],1)
+            data["weeks"]=[3,4]
+            file.write_text(json.dumps(data))
+            with self.assertRaisesRegex(RuntimeError,"missing from finals feed"):
+                verify_completed_game_coverage(db,file)
+
     def test_active_week_does_not_skip_final_game_day(self):
         schedule=[
             dict(season=2026,week=5,game_type="REG",gameday="2026-10-08"),
