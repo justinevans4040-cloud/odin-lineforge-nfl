@@ -49,6 +49,8 @@ class GameContext:
     altitude_ft: float = 0.0
     home_injury_impact: float = 0.0
     away_injury_impact: float = 0.0
+    home_defense_injury_impact: float = 0.0
+    away_defense_injury_impact: float = 0.0
     home_news_availability: float = 0.0
     away_news_availability: float = 0.0
 
@@ -85,6 +87,8 @@ class PregameFeatureBuilder:
         values['travel_away']=-min(max(float(context.away_travel_miles),0.0)/3000.0,1.5)-0.10*max(float(context.time_zones_crossed),0.0)
         values['injury_home']=float(context.home_injury_impact)+float(home.skill_availability)
         values['injury_away']=float(context.away_injury_impact)+float(away.skill_availability)
+        values['defense_injury_home']=float(context.home_defense_injury_impact)
+        values['defense_injury_away']=float(context.away_defense_injury_impact)
         values['news_availability_home']=float(context.home_news_availability)
         values['news_availability_away']=float(context.away_news_availability)
         values['pace']=(float(home.pace)+float(away.pace))/2.0

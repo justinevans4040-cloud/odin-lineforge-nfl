@@ -81,7 +81,7 @@ class BaselineFootballModel:
             'margin_weights': self.margin_weights,
             'margin_calibration': self.margin_calibration,
             'total_calibration': self.total_calibration,
-            'formula': 'transparent-v1-calibrated',
+            'formula': 'transparent-v1-calibrated+individual-defensive-personnel-v1',
         })
 
     @staticmethod
@@ -102,6 +102,12 @@ class BaselineFootballModel:
         contributions['weather_interaction'] = float(features.get('weather_interaction_home', 0.0)) - float(features.get('weather_interaction_away', 0.0))
         contributions['news_availability'] = (float(features.get('news_availability_home', 0.0)) - float(features.get('news_availability_away', 0.0))) * 1.0
         contributions['coaching'] = (float(features.get('coaching_home', 0.0)) - float(features.get('coaching_away', 0.0))) * 0.6
+        # Negative defensive availability means lost starters/rotational talent.
+        # The opponent gets a relative margin benefit, not a blanket team penalty.
+        contributions['defensive_personnel'] = (
+            float(features.get('defense_injury_home', 0.0)) -
+            float(features.get('defense_injury_away', 0.0))
+        ) * 1.7
 
         margin = sum(contributions.values()) + self.margin_calibration
         total = 45.0
@@ -113,6 +119,9 @@ class BaselineFootballModel:
         total += (float(features.get('neutral_pass_rate_home', 0.0)) + float(features.get('neutral_pass_rate_away', 0.0))) * 0.75
         total += float(features.get('altitude_scaled', 0.0)) * 1.5
         total += (float(features.get('injury_home', 0.0)) + float(features.get('injury_away', 0.0))) * 1.2
+        # Defensive absences can increase both teams' scoring opportunities.
+        total -= (float(features.get('defense_injury_home', 0.0)) +
+                  float(features.get('defense_injury_away', 0.0))) * 1.2
         total += self.total_calibration
         total = min(75.0, max(25.0, total))
 
@@ -280,6 +289,7 @@ class AdaptiveFootballModel:
             'total_means':self.total_means,'total_scales':self.total_scales,
             'total_intercept':self.total_intercept,'total_corrections':self.total_corrections,'total_alpha':self.total_alpha,
             'factor_memory':self.factor_memory,
+            'core_model_hash':self.base.model_hash,
         })
 
     @staticmethod
