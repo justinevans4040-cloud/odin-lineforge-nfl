@@ -543,7 +543,7 @@ class AdaptiveFactorTrainer(CandidateTrainer):
             "ORDER BY created_at DESC LIMIT 1"
         )
         prospective_count=self._prospective_games_since_incumbent(incumbent) if incumbent else None
-        if incumbent is not None and prospective_count < 12:
+        if incumbent is not None:
             activated=False
 
         mn,mm,ms,mi,mc,_=self._factor_bundle(
@@ -627,4 +627,3 @@ class ModelRegistry:
         if row['model_type']=='learned_structural':
             return LearnedStructuralModel(version=str(row['version']),**artifact)
         raise RuntimeError(f"unsupported active model type {row['model_type']}")
-

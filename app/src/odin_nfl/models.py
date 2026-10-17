@@ -23,6 +23,7 @@ def margin_factor_signals(features: Mapping[str, float]) -> dict[str, float]:
         'weather_interaction': float(features.get('weather_interaction_home', 0.0)) - float(features.get('weather_interaction_away', 0.0)),
         'news_availability': float(features.get('news_availability_home', 0.0)) - float(features.get('news_availability_away', 0.0)),
         'coaching': float(features.get('coaching_home', 0.0)) - float(features.get('coaching_away', 0.0)),
+        'defensive_personnel': float(features.get('defense_injury_home',0.0)) - float(features.get('defense_injury_away',0.0)),
     })
     return signals
 
@@ -37,6 +38,7 @@ def total_factor_signals(features: Mapping[str, float]) -> dict[str, float]:
         'neutral_pass_rate_sum': float(features.get('neutral_pass_rate_home', 0.0)) + float(features.get('neutral_pass_rate_away', 0.0)),
         'altitude_scaled': float(features.get('altitude_scaled', 0.0)),
         'injury_sum': float(features.get('injury_home', 0.0)) + float(features.get('injury_away', 0.0)),
+        'defensive_injury_sum': float(features.get('defense_injury_home',0.0)) + float(features.get('defense_injury_away',0.0)),
     }
 
 
