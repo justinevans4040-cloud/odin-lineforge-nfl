@@ -32,8 +32,16 @@ def variant(model,t):
         factor_memory=dict(model.factor_memory))
  g=t["dimension"]; name=t["feature"]
  if a[g+"_alpha"]<=0:raise ValueError("inactive adaptive channel")
- a[g+"_means"][name]=t["mean"]; a[g+"_scales"][name]=t["scale"]
- a[g+"_corrections"][name]=a[g+"_corrections"].get(name,0.0)+t["delta"]/a[g+"_alpha"]
+ means=a[g+"_means"]; scales=a[g+"_scales"]; cs=a[g+"_corrections"]
+ alpha=a[g+"_alpha"]; delta=float(t["delta"])
+ new_mean=float(t["mean"]); new_scale=float(t["scale"])
+ if name in means and name in scales:
+  prior_mean=means[name];prior_scale=scales[name]
+  cs[name]=cs.get(name,0.0)+(delta/alpha)*prior_scale/new_scale
+  a[g+"_intercept"]+=(delta/alpha)*(prior_mean-new_mean)/new_scale
+ else:
+  means[name]=new_mean;scales[name]=new_scale
+  cs[name]=cs.get(name,0.0)+delta/alpha
  return a
 
 def contender(model,t):
