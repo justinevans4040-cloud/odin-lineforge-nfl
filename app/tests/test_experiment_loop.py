@@ -79,8 +79,15 @@ def test_variant_only_changes_selected_coefficient():
     trial={"dimension":"margin","feature":"qb","delta":0.4,
            "mean":0.1,"scale":0.5}
     a=variant(champ,trial)
-    assert a["margin_corrections"]["qb"]==1.6
-    assert a["margin_means"]["qb"]==0.1
-    assert a["margin_scales"]["qb"]==0.5
+    # Existing model coordinate system stays fixed; intercept accounts for
+    # recentering so only the advertised standardized delta is applied.
+    assert abs(a["margin_corrections"]["qb"]-2.4)<1e-12
+    assert a["margin_means"]["qb"]==0.0
+    assert a["margin_scales"]["qb"]==1.0
+    assert abs(a["margin_intercept"]+0.16)<1e-12
+    signal=0.75
+    old=0.8*signal
+    new=a["margin_intercept"]+a["margin_corrections"]["qb"]*signal
+    assert abs(champ.margin_alpha*(new-old)-0.4*(signal-0.1)/0.5)<1e-12
     assert a["total_corrections"]=={}
     assert champ.margin_corrections["qb"]==0.8
