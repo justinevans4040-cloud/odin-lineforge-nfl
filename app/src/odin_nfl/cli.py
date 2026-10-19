@@ -183,6 +183,25 @@ def main(argv: list[str] | None = None) -> int:
         ledger=PublishedPickLedger(db, settings.data_dir/'reports')
         full_record=ledger.all_recorded_summary()
         clean_record=ledger.pregame_scorecard()
+        from .engine_performance import build_engine_scorecard
+        core_record=build_engine_scorecard(db)
+        market_by_week={row['week']:row for row in clean_record['weekly']}
+        full_weeks=[]
+        for engine_week in core_record['weekly']:
+            w=dict(engine_week)
+            market=market_by_week.get(w['week'],{})
+            w['categories']=market.get('categories',[])
+            w['published_winner']=next(
+                (x for x in w['categories'] if x['category']=='winner'),None
+            )
+            full_weeks.append(w)
+        published_winner_record={
+            'wins':clean_record['total_wins'],
+            'losses':clean_record['total_losses'],
+            'pushes':clean_record['total_pushes'],
+            'pending':clean_record['total_pending'],
+            'win_percentage':clean_record['overall_win_percentage'],
+        }
         by_category=[]
         for category in audit['categories']:
             item=dict(category)
@@ -197,7 +216,16 @@ def main(argv: list[str] | None = None) -> int:
             'generated_at_utc':datetime.now(timezone.utc).isoformat().replace('+00:00','Z'),
             'kind':'ODIN_PREGAME_SCORECARD_V2',
             'settlement_coverage':coverage,
-            'grades':clean_record['grades'],
+            'grades':{'WIN':core_record['total_wins'],
+                'LOSS':core_record['total_losses'],
+                'PUSH':core_record['total_pushes'],
+                'PENDING':core_record['total_pending']},
+            'game_accuracy_source':core_record['source'],
+            'accuracy_kind':core_record['accuracy_kind'],
+            'core_forecast_count':core_record['core_forecast_count'],
+            'scheduled_game_count':core_record['scheduled_game_count'],
+            'missing_eligible_forecasts':core_record['missing_eligible_forecasts'],
+            'published_winner_record':published_winner_record,
             'chronology_audit':full_record['chronology_audit'],
             'recorded_count':clean_record['recorded_count'],
             'archived_forecast_revisions':clean_record['archived_forecast_revisions'],
@@ -206,12 +234,12 @@ def main(argv: list[str] | None = None) -> int:
                 'overall_mixed_win_percentage':full_record['overall_win_percentage'],
                 'chronology_audit':full_record['chronology_audit']},
             'no_verified_placed_bets':True,
-            'total_pushes':clean_record['total_pushes'],
-            'total_pending':clean_record['total_pending'],
+            'total_pushes':core_record['total_pushes'],
+            'total_pending':core_record['total_pending'],
             'categories':clean_record['categories'],
-            'weekly':clean_record['weekly'],
-            'total_wins':clean_record['total_wins'],'total_losses':clean_record['total_losses'],
-            'overall_win_percentage':clean_record['overall_win_percentage'],
+            'weekly':full_weeks,
+            'total_wins':core_record['total_wins'],'total_losses':core_record['total_losses'],
+            'overall_win_percentage':core_record['overall_win_percentage'],
             'betting_optimizer_active':bool(
                 db.one("SELECT 1 FROM betting_policy_versions WHERE status='active' LIMIT 1")
             ),
@@ -219,7 +247,7 @@ def main(argv: list[str] | None = None) -> int:
             'minimum_pregame_samples_met':{
                 k:bool(v.get('eligible')) for k,v in model['metrics'].items()
             },
-            'performance_scope':clean_record['performance_scope'],
+            'performance_scope':'Core pregame game outcomes; published market picks and bets are separate',
         }
         target=settings.data_dir/'reports'/'current-performance.json'
         target.parent.mkdir(parents=True,exist_ok=True)
