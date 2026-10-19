@@ -93,5 +93,3 @@ def test_without_valid_pregame_rows_is_empty_not_false_accuracy(tmp_path):
     assert r["overall_win_percentage"] is None
     assert r["categories"]==[]
     assert r["excluded"]["after_kickoff"]==1
-
-[executed on device: JustinLenovo (6a0b633f-cce7-4e03-9d13-7da43ccddfbf)]
