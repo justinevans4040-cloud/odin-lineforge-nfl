@@ -229,8 +229,176 @@ class PublishedPickLedger:
             item["win_percentage"]=round(100*item["wins"]/denominator,2) if denominator else None
         return list(scores.values())
 
+
+    def all_recorded_summary(self, season=2026):
+        """Grade every distinct recorded selection for display, regardless of model chronology.
+
+        Audit/pregame grade records are never rewritten here. Identical positions in
+        multiple report snapshots count once; different selections and lines count.
+        """
+        rows = self.db.all(
+            """WITH ranked AS (
+              SELECT p.*, ROW_NUMBER() OVER (
+                PARTITION BY p.season,p.week,p.game_id,p.category,
+                  json_extract(p.selection_json,'$.selection'),
+                  COALESCE(CAST(json_extract(p.selection_json,'$.line') AS TEXT),'NO_LINE'),
+                  COALESCE(json_extract(p.selection_json,'$.legs'),'NO_LEGS')
+                ORDER BY p.report_generated_at DESC,p.pick_id DESC
+              ) rn FROM published_predictions p WHERE p.season=?
+            ) SELECT * FROM ranked WHERE rn=1 ORDER BY season,week,category""",
+            (int(season),),
+        )
+        by_category, by_week = {}, {}
+        counts = {"WIN":0, "LOSS":0, "PUSH":0, "PENDING":0}
+        provenance = {"recorded_after_kickoff":0, "model_timestamp_conflict":0}
+
+        def empty(category=None):
+            return {"category":category, "wins":0, "losses":0, "pushes":0, "pending":0, "total":0}
+
+        def add(bucket, result):
+            bucket[{"WIN":"wins","LOSS":"losses","PUSH":"pushes","PENDING":"pending"}[result]] += 1
+            bucket["total"] += 1
+
+        for row in rows:
+            selection = json.loads(row["selection_json"])
+            leg_results = [score(self.db, part) for part in (selection.get("legs") or [selection])]
+            result = ("LOSS" if "LOSS" in leg_results else "PENDING" if None in leg_results
+                      else "PUSH" if "PUSH" in leg_results else "WIN")
+            counts[result] += 1
+            category, week = str(row["category"]), int(row["week"])
+            add(by_category.setdefault(category,empty(category)),result)
+            weekly = by_week.setdefault(week,dict(empty(),season=int(row["season"]),week=week,categories={}))
+            add(weekly,result)
+            add(weekly["categories"].setdefault(category,empty(category)),result)
+            if as_utc(row["report_generated_at"]) >= as_utc(row["kickoff_at"]):
+                provenance["recorded_after_kickoff"] += 1
+            version = str(row["model_version"]).partition("+")[2]
+            if version.startswith("adaptive-factors-"):
+                known=self.db.one("SELECT created_at FROM model_versions WHERE version=?", (version,))
+                if known is None or as_utc(str(known["created_at"])) > as_utc(row["report_generated_at"]):
+                    provenance["model_timestamp_conflict"] += 1
+
+        def finish(item):
+            decided = item["wins"]+item["losses"]
+            item["graded_count"] = decided
+            item["win_percentage"] = round(100*item["wins"]/decided,2) if decided else None
+            return item
+        categories=[finish(by_category[c]) for c in sorted(by_category)]
+        weekly=[]
+        for w in sorted(by_week):
+            item=by_week[w]
+            item["categories"]=[finish(item["categories"][c]) for c in sorted(item["categories"])]
+            weekly.append(finish(item))
+        decided=counts["WIN"]+counts["LOSS"]
+        return {"categories":categories, "weekly":weekly, "grades":counts,
+                "chronology_audit":provenance, "recorded_count":len(rows),
+                "total_wins":counts["WIN"],"total_losses":counts["LOSS"],
+                "total_pushes":counts["PUSH"],"total_pending":counts["PENDING"],
+                "overall_win_percentage":round(100*counts["WIN"]/decided,2) if decided else None}
+
+    def pregame_scorecard(self, season=2026):
+        """One final valid pre-kickoff forecast per matchup/market.
+
+        The archive remains unchanged. A forecast reversal or changing
+        spread/total line is a revision, not another independent wager.
+        Independently labelled parlay sizes count once per week, rather
+        than one entry for every cycle in which that suggestion changed.
+        No recorded suggestion is treated as a placed real-money bet.
+        """
+        published=self.db.all(
+            "SELECT * FROM published_predictions WHERE season=? "
+            "ORDER BY report_generated_at,pick_id",
+            (int(season),),
+        )
+        born={
+            str(row["version"]):as_utc(str(row["created_at"]))
+            for row in self.db.all("SELECT version,created_at FROM model_versions")
+        }
+        valid={}
+        excluded={"after_kickoff":0,"model_not_available_at_publication":0}
+        eligible=0
+        for row in published:
+            made=as_utc(str(row["report_generated_at"]))
+            kickoff=as_utc(str(row["kickoff_at"]))
+            version=str(row["model_version"]).partition("+")[2]
+            if made>=kickoff:
+                excluded["after_kickoff"]+=1
+                continue
+            if version.startswith("adaptive-factors-") and (
+                version not in born or born[version]>made
+            ):
+                excluded["model_not_available_at_publication"]+=1
+                continue
+            category=str(row["category"])
+            if category not in (
+                "winner","h2h","spreads","totals",
+                "parlay_2","parlay_3","parlay_4","parlay_5","parlay_6",
+            ):
+                continue
+            eligible+=1
+            # A model's final pregame direction for one matchup is
+            # the independently scored item. Each parlay size is one
+            # published research recommendation per week, not a real bet.
+            if category.startswith("parlay_"):
+                key=(int(row["season"]),int(row["week"]),category)
+            else:
+                key=(int(row["season"]),int(row["week"]),row["game_id"],category)
+            valid[key]=row
+
+        def fresh(category=None):
+            return {"category":category,"wins":0,"losses":0,"pushes":0,
+                    "pending":0,"total":0}
+
+        buckets={}
+        weeks={}
+        for row in valid.values():
+            entry=json.loads(row["selection_json"])
+            legs=entry.get("legs") or [entry]
+            grades=[score(self.db,part) for part in legs]
+            grade=("LOSS" if "LOSS" in grades
+                   else "PENDING" if None in grades
+                   else "PUSH" if "PUSH" in grades else "WIN")
+            category=str(row["category"])
+            week=int(row["week"])
+            def add(bucket):
+                bucket[{"WIN":"wins","LOSS":"losses","PUSH":"pushes",
+                        "PENDING":"pending"}[grade]]+=1
+                bucket["total"]+=1
+            add(buckets.setdefault(category,fresh(category)))
+            w=weeks.setdefault(week,{"season":int(season),"week":week,
+                "categories":{}})
+            add(w["categories"].setdefault(category,fresh(category)))
+
+        def finish(item):
+            completed=item["wins"]+item["losses"]
+            item["graded_count"]=completed
+            item["win_percentage"]=round(100*item["wins"]/completed,2) if completed else None
+            return item
+
+        categories=[finish(buckets[name]) for name in sorted(buckets)]
+        weekly=[]
+        for week,w in sorted(weeks.items()):
+            cats=w["categories"]
+            winner=cats.get("winner",fresh("winner"))
+            weekly.append(dict(finish(dict(winner)),
+                               season=int(season),week=week,
+                               categories=[finish(cats[c]) for c in sorted(cats)]))
+        winner=finish(buckets.get("winner",fresh("winner")))
+        return {
+            "categories":categories,
+            "weekly":weekly,
+            "grades":{"WIN":winner["wins"],"LOSS":winner["losses"],"PUSH":winner["pushes"],"PENDING":winner["pending"]},
+            "recorded_count":len(valid),
+            "archived_forecast_revisions":eligible-len(valid),
+            "excluded":excluded,
+            "total_wins":winner["wins"],"total_losses":winner["losses"],
+            "total_pushes":winner["pushes"],"total_pending":winner["pending"],
+            "overall_win_percentage":winner["win_percentage"],
+            "performance_scope":"final valid pregame pick per game; winner win rate separate from markets and parlays",
+            "no_verified_placed_bets":True,
+        }
+
     def run(self):
         new = self.ingest()
         counts = self.grade()
         return {"new": new, "grades": counts, "categories": self.summary()}
-
