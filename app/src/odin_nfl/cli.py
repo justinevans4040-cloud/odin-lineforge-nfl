@@ -180,6 +180,9 @@ def main(argv: list[str] | None = None) -> int:
         # Materialize the canonical engine's grading. The display only renders
         # this evidence; it must never independently score or price games.
         from datetime import datetime, timezone
+        ledger=PublishedPickLedger(db, settings.data_dir/'reports')
+        full_record=ledger.all_recorded_summary()
+        clean_record=ledger.pregame_scorecard()
         by_category=[]
         for category in audit['categories']:
             item=dict(category)
@@ -192,13 +195,23 @@ def main(argv: list[str] | None = None) -> int:
         sample=total_wins+total_losses
         dashboard_evidence={
             'generated_at_utc':datetime.now(timezone.utc).isoformat().replace('+00:00','Z'),
-            'kind':'ODIN_ENGINE_VERIFIED_PREGAME_PICK_LEDGER',
+            'kind':'ODIN_PREGAME_SCORECARD_V2',
             'settlement_coverage':coverage,
-            'grades':audit['grades'],
-            'categories':by_category,
-            'weekly':PublishedPickLedger(db, settings.data_dir/'reports').weekly_summary(),
-            'total_wins':total_wins,'total_losses':total_losses,
-            'overall_win_percentage':round(100.0*total_wins/sample,2) if sample else None,
+            'grades':clean_record['grades'],
+            'chronology_audit':full_record['chronology_audit'],
+            'recorded_count':clean_record['recorded_count'],
+            'archived_forecast_revisions':clean_record['archived_forecast_revisions'],
+            'excluded':clean_record['excluded'],
+            'historic_archive':{'recorded_count':full_record['recorded_count'],
+                'overall_mixed_win_percentage':full_record['overall_win_percentage'],
+                'chronology_audit':full_record['chronology_audit']},
+            'no_verified_placed_bets':True,
+            'total_pushes':clean_record['total_pushes'],
+            'total_pending':clean_record['total_pending'],
+            'categories':clean_record['categories'],
+            'weekly':clean_record['weekly'],
+            'total_wins':clean_record['total_wins'],'total_losses':clean_record['total_losses'],
+            'overall_win_percentage':clean_record['overall_win_percentage'],
             'betting_optimizer_active':bool(
                 db.one("SELECT 1 FROM betting_policy_versions WHERE status='active' LIMIT 1")
             ),
@@ -206,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
             'minimum_pregame_samples_met':{
                 k:bool(v.get('eligible')) for k,v in model['metrics'].items()
             },
-            'performance_scope':'documented pregame selections; not actual bets or profit',
+            'performance_scope':clean_record['performance_scope'],
         }
         target=settings.data_dir/'reports'/'current-performance.json'
         target.parent.mkdir(parents=True,exist_ok=True)
@@ -405,4 +418,3 @@ def main(argv: list[str] | None = None) -> int:
         print(AuditWriter(db).human_forecast_audit(args.forecast_id))
         return 0
     return 2
-
