@@ -113,7 +113,7 @@ def detect_active_week(rows: Any, *, season: int, season_type: str, today: date 
         week=max(active,key=lambda x:x[0])[2]
         cur_max=max(item[1] for item in ranges if item[2]==week)
         has_next=any(item[2]==week+1 for item in ranges)
-        if has_next and day>=cur_max:
+        if has_next and day>cur_max:
             return week+1
         return week
     upcoming=[item for item in ranges if item[0] > day]
