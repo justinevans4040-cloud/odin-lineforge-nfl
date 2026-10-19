@@ -343,13 +343,16 @@ def _published_performance() -> dict:
         return {}
     try:
         data=json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data,dict) or data.get("kind")!="ODIN_ENGINE_VERIFIED_PREGAME_PICK_LEDGER":
+        if not isinstance(data,dict) or data.get("kind")!="ODIN_PREGAME_SCORECARD_V2":
             return {}
         return {
             key:data.get(key) for key in (
                 "generated_at_utc","kind","grades","categories",
                 "total_wins","total_losses","overall_win_percentage",
                 "betting_optimizer_active","performance_scope","weekly",
+                "recorded_count","total_pushes","total_pending",
+                "archived_forecast_revisions","excluded","historic_archive",
+                "no_verified_placed_bets",
             )
         }
     except (ValueError,OSError,json.JSONDecodeError):
@@ -486,8 +489,8 @@ def snapshot() -> dict:
     current_learning = _active_learning_version()
     report_learning = report.get("learning_version") if report.get("learning_applied") else None
     stale_model = bool(report) and current_learning != report_learning
-    singles = [] if stale_model else _published_singles(report)
-    raw_parlays = {} if stale_model else (report.get("parlays") or {})
+    singles = _published_singles(report)
+    raw_parlays = report.get("parlays") or {}
     if isinstance(raw_parlays, dict):
         parlays = [value for value in raw_parlays.values() if isinstance(value, dict)]
     elif isinstance(raw_parlays, list):
@@ -518,7 +521,7 @@ def snapshot() -> dict:
     report_hash = hashlib.sha256(path.read_bytes()).hexdigest() if path and report else None
     report_id = report_hash[:12] if report_hash else None
     return {
-        "ok": bool(report) and not stale_model,
+        "ok": bool(report),
         "stale_model": stale_model,
         "server_time_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "service": _unit_state(),
@@ -530,7 +533,7 @@ def snapshot() -> dict:
             "model_version": report.get("model_version"),
             "model_id": hashlib.sha256(str(report.get("model_version") or "").encode()).hexdigest()[:12] if report else None,
             "report_id": report_id,
-            "source": "Ichabod ? ODIN LINEFORGE ? published engine report",
+            "source": "Ichabod | ODIN LINEFORGE | published engine report",
             "learning_version": report.get("learning_version"),
             "core_model_version": report.get("core_model_version"),
             "learning_applied": report.get("learning_applied"),
@@ -546,7 +549,7 @@ def snapshot() -> dict:
             "avoid_count": len(report.get("avoid_game_ids") or []),
             "singles": singles,
             "parlays": parlays,
-            "lock_picks": _published_locks(report,report_hash) if not stale_model else {"single":None,"parlay_2":None,"parlay_3":None},
+            "lock_picks": _published_locks(report,report_hash),
         },
     }
 
@@ -805,4 +808,3 @@ if __name__ == "__main__":
     os.chdir(STATIC)
     print(f"ODIN NFL Control listening on http://{HOST}:{PORT}", flush=True)
     BoundedThreadingHTTPServer((HOST,PORT),Handler).serve_forever()
-
