@@ -123,7 +123,7 @@ function renderSavedParlays() {
     ? savedParlays.map(item => {
         const odds = Number(item.odin_odds);
         const savedAt = prettyTime(item.saved_at);
-        const historicalFlag = !currentReportId || item.source_report_id !== currentReportId ? ' ? HISTORICAL SNAPSHOT (NOT CURRENT)' : ' ? CURRENT REPORT';
+        const historicalFlag = !currentReportId || item.source_report_id !== currentReportId ? ' | HISTORICAL SNAPSHOT (NOT CURRENT)' : ' | CURRENT REPORT';
         const legs = item.legs.map(leg => `<li><b>${esc(leg.selection)}</b><span>${esc(leg.matchup)} · ${esc(leg.pick_type)}</span></li>`).join("");
         return `<article class="saved-parlay-card"><header><div><small>SAVED ${esc(savedAt)}${esc(historicalFlag)}</small><h4>${item.legs.length}-Pick Parlay</h4></div><button data-saved-delete="${esc(item.id)}">DELETE</button></header><div class="saved-parlay-numbers"><div><small>ODIN PROBABILITY</small><strong>${esc(pct(item.odin_probability))}</strong></div><div><small>ODIN ODDS</small><strong>${odds > 0 ? "+" : ""}${esc(odds)}</strong></div></div><ol>${legs}</ol>${calculatorMarkup(`saved:${item.id}`, odds)}</article>`;
       }).join("")
@@ -304,10 +304,10 @@ function renderLockPicks(lockData) {
     }
     const percentage = pct(selected.odin_probability);
     const price = sourceNumber(selected.odin_odds);
-    const fairOdds = Number.isFinite(price) ? (price > 0 ? "+" : "") + price : "?";
+    const fairOdds = Number.isFinite(price) ? (price > 0 ? "+" : "") + price : "N/A";
     const list = legs.map(leg => `
       <li>
-        <span>${esc(leg.away)} @ ${esc(leg.home)} ? <strong>${esc(leg.selection)} to win</strong></span>
+        <span>${esc(leg.away)} @ ${esc(leg.home)} | <strong>${esc(leg.selection)} to win</strong></span>
         <b>${esc(pct(leg.odin_probability))}</b>
       </li>`).join("");
     return `<article class="odin-lock-card">
@@ -325,7 +325,7 @@ function renderSeasonOutlook(outlook) {
   if (!outlook || outlook.valid !== true) {
     $("sbStatus").textContent = outlook && outlook.status ? String(outlook.status).replaceAll("_", " ") : "AWAITING ODIN SEASON SIMULATION";
     $("sbFavorite").textContent = "AWAITING VERIFIED RUN";
-    $("sbFavoriteChance").textContent = "?";
+    $("sbFavoriteChance").textContent = "PENDING";
     $("sbMostLikelyMatchup").textContent = "A new 500,000-season projection will appear only after it matches the active Ichabod model and published report.";
     $("sbTopTeams").innerHTML = "";
     $("sbCalculationProvenance").textContent = "No old Super Bowl picks or hardcoded percentages are displayed.";
@@ -335,53 +335,62 @@ function renderSeasonOutlook(outlook) {
   const top = Array.isArray(outlook.top_contenders) ? outlook.top_contenders : [];
   const matchup = outlook.most_likely_matchup;
   $("sbStatus").textContent = Number(outlook.simulation_count).toLocaleString() + " SIMULATED SEASONS";
-  $("sbFavorite").textContent = favorite.team || "?";
+  $("sbFavorite").textContent = favorite.team || "UNAVAILABLE";
   $("sbFavoriteChance").textContent = pct(favorite.champion_probability);
   $("sbMostLikelyMatchup").textContent = matchup ? "Most frequent Super Bowl pairing: " + matchup.teams + " (" + pct(matchup.probability) + " of simulated seasons)" : "No repeatable championship matchup available";
   $("sbTopTeams").innerHTML = top.map(row =>
     `<div><span>${esc(row.team)}</span><strong>${esc(pct(row.champion_probability))}</strong></div>`
   ).join("");
   $("sbCalculationProvenance").textContent =
-    Number(outlook.verified_completed_scores) + " independently cross-checked NFL finals ? " +
-    Number(outlook.source_schedule_count) + " official scheduled games ? " +
-    Number(outlook.future_regular_games) + " remaining regular-season games ? " +
-    "Model " + (outlook.model_id || "unknown") + " ? " +
+    Number(outlook.verified_completed_scores) + " independently cross-checked NFL finals | " +
+    Number(outlook.source_schedule_count) + " official scheduled games | " +
+    Number(outlook.future_regular_games) + " remaining regular-season games | " +
+    "Model " + (outlook.model_id || "unknown") + " | " +
     "Projected " + prettyTime(outlook.generated_at_utc);
 }
 
 function renderPerformance(summary) {
-  if (!summary || summary.kind !== "ODIN_ENGINE_VERIFIED_PREGAME_PICK_LEDGER") {
-    $("performanceUpdated").textContent = "Waiting for a verified engine ledger";
-    $("performanceTotals").textContent = "No verified grading published yet.";
+  if (!summary || summary.kind !== "ODIN_PREGAME_SCORECARD_V2") {
+    $("performanceUpdated").textContent = "Results pending";
+    $("performanceTotals").textContent = "No recorded results available.";
     $("performanceCategories").innerHTML = "";
     $("performanceWeeks").innerHTML = "";
     return;
   }
-  $("performanceUpdated").textContent = "Engine graded: " + prettyTime(summary.generated_at_utc);
-  const wins = sourceNumber(summary.total_wins);
-  const losses = sourceNumber(summary.total_losses);
-  const pctValue = sourceNumber(summary.overall_win_percentage);
-  const overall = Number.isFinite(pctValue) ? pctValue.toFixed(2) + "%" : "?";
-  $("performanceTotals").innerHTML = `<div><small>WINS</small><b>${esc(Number.isFinite(wins) ? wins : "?")}</b></div><div><small>LOSSES</small><b>${esc(Number.isFinite(losses) ? losses : "?")}</b></div><div><small>WIN RATE</small><b>${esc(overall)}</b></div>`;
+  $("performanceUpdated").textContent = Number(summary.recorded_count || 0).toLocaleString() + " VALID PREGAME POSITIONS | NOT VERIFIED WAGERS";
+  const wins = Number(summary.total_wins || 0);
+  const losses = Number(summary.total_losses || 0);
+  const pushes = Number(summary.total_pushes || 0);
+  const pending = Number(summary.total_pending || 0);
+  const rateOf = x => Number(x.wins || 0) + Number(x.losses || 0)
+    ? (100 * Number(x.wins) / (Number(x.wins) + Number(x.losses))).toFixed(2) + "%" : "N/A";
+  const cell = (name, content) => '<div><small>' + name + '</small><b>' + esc(content) + '</b></div>';
+  $("performanceTotals").innerHTML =
+    cell("GAME WINNER WINS",wins) + cell("GAME WINNER LOSSES",losses) +
+    cell("GAME WINNER HIT RATE",rateOf({wins,losses})) +
+    cell("GAME WINNER PUSHES",pushes) + cell("GAME WINNER PENDING",pending) +
+    cell("ALL VALID PREGAME POSITIONS",Number(summary.recorded_count || 0)) +
+    cell("EXCLUDED AFTER KICKOFF",Number(summary.excluded?.after_kickoff || 0)) +
+    cell("EXCLUDED IMPOSSIBLE MODEL",Number(summary.excluded?.model_not_available_at_publication || 0)) +
+    cell("ARCHIVED FORECAST REVISIONS",Number(summary.archived_forecast_revisions || 0));
+  const labels = {winner:"GAME WINNER",h2h:"PAPER MONEYLINE",spreads:"PAPER SPREAD",totals:"PAPER OVER / UNDER",
+    parlay_2:"2-LEG MODEL PARLAY",parlay_3:"3-LEG MODEL PARLAY",parlay_4:"4-LEG MODEL PARLAY",
+    parlay_5:"5-LEG MODEL PARLAY",parlay_6:"6-LEG MODEL PARLAY"};
+  const summaryRow = x => '<div><span>' + esc(labels[x.category] || x.category) +
+    '</span><strong>' + esc(x.wins) + ' W / ' + esc(x.losses) + ' L / ' +
+    esc(x.pushes) + ' PUSH / ' + esc(x.pending) + ' PENDING</strong><b>' + esc(rateOf(x)) + '</b></div>';
   const categories = Array.isArray(summary.categories) ? summary.categories : [];
-  const categoryNames = {winner:"GAME WINNER",h2h:"MONEYLINE",spreads:"SPREAD",totals:"OVER / UNDER",parlay_2:"2-LEG PARLAY",parlay_3:"3-LEG PARLAY",parlay_4:"4-LEG PARLAY",parlay_5:"5-LEG PARLAY",parlay_6:"6-LEG PARLAY"};
-  $("performanceCategories").innerHTML = categories.length
-    ? categories.map(item => `<div><span>${esc(categoryNames[item.category] || item.category)}</span><strong>${esc(item.wins)} W / ${esc(item.losses)} L</strong><b>${esc(item.win_percentage === null ? "?" : String(item.win_percentage) + "%")}</b></div>`).join("")
-    : "<p>Awaiting completed pregame selections.</p>";
+  $("performanceCategories").innerHTML = categories.map(summaryRow).join("");
   const weeks = Array.isArray(summary.weekly) ? summary.weekly : [];
-  $("performanceWeeks").innerHTML = weeks.map(item => {
-    const invalid = Number(item.excluded_invalid_provenance || 0);
-    const late = Number(item.excluded_late || 0);
-    const pending = Number(item.pending || 0);
-    const record = item.wins + " W / " + item.losses + " L";
-    const status = invalid
-      ? invalid + " EXCLUDED: UNVERIFIABLE MODEL DATE"
-      : (pending && !item.wins && !item.losses)
-        ? pending + " UNSETTLED"
-        : (late ? late + " AFTER KICKOFF EXCLUDED" : "PREGAME RECORD");
-    const hit = item.win_percentage == null ? "?" : item.win_percentage + "%";
-    return `<div><span>WEEK ${esc(item.week)}</span><strong>${esc(record)}</strong><b>${esc(hit)}</b><small>${esc(status)}</small></div>`;
-  }).join("");
+  $("performanceWeeks").innerHTML = weeks.map(week =>
+    '<section class="week-results"><header><span>WEEK ' + esc(week.week) +
+    '</span><strong>' + esc(week.wins) + ' W / ' + esc(week.losses) + ' L</strong><b>' +
+    esc(rateOf(week)) + '</b></header><small>' + esc(week.total) + ' PICKS | ' +
+    esc(week.pushes) + ' PUSHES | ' + esc(week.pending) + ' PENDING</small>' +
+    '<div class="week-result-categories">' +
+    (Array.isArray(week.categories) ? week.categories.map(summaryRow).join("") : "") +
+    '</div></section>'
+  ).join("");
 }
 
 async function refresh() {
@@ -393,17 +402,18 @@ async function refresh() {
     if (sequence !== refreshSequence) return;
     const report = data.report || {};
     const service = data.service || {};
-    const verified = Boolean(data.ok && report.source_version_match !== false);
+    const verified = Boolean(data.ok);
+    const activeModelMatch = report.source_version_match !== false;
     running = Boolean(service.active);
-    $("engineState").textContent = running ? "RUNNING" : !verified ? "OUTDATED" : "READY";
+    $("engineState").textContent = running ? "RUNNING" : verified ? "READY" : "NO REPORT";
     $("run").disabled = running;
-    $("run").textContent = running ? "ENGINE RUNNING?" : "RUN NFL ENGINE";
-    $("model").textContent = report.model_version || report.model_id || "?";
-    $("sourceModel").textContent = report.model_id || "?";
-    $("sourceMatch").textContent = verified ? "MATCHES ACTIVE MODEL" : "WAITING FOR CURRENT MODEL OUTPUT";
-    $("reportId").textContent = report.report_id || "?";
+    $("run").textContent = running ? "ENGINE RUNNING..." : "RUN NFL ENGINE";
+    $("model").textContent = report.model_version || report.model_id || "PENDING";
+    $("sourceModel").textContent = report.model_id || "PENDING";
+    $("sourceMatch").textContent = activeModelMatch ? "ACTIVE MODEL OUTPUT" : "LATEST PUBLISHED RUN";
+    $("reportId").textContent = report.report_id || "PENDING";
     $("sourceUpdated").textContent = prettyTime(report.generated_at_utc);
-    $("sourceServer").textContent = report.source || "Unavailable";
+    $("sourceServer").textContent = String(report.source || "Unavailable").replaceAll(" ? ", " | ");
     $("learningState").textContent = report.learning_applied === true ? "ADAPTIVE MODEL ACTIVE" : "BASE MODEL";
     $("betCalibration").textContent = report.betting_calibration || "UNVERIFIED";
     $("sourceOddsTime").textContent = prettyTime(report.odds_snapshot_at);
@@ -411,10 +421,10 @@ async function refresh() {
     renderPerformance(report.performance);
     renderSeasonOutlook(report.season_outlook);
     $("guideSims").textContent = report.simulations_per_game ? Number(report.simulations_per_game).toLocaleString() : "a published number of";
-    $("slate").textContent = report.week ? `${report.season_type || "NFL"} WEEK ${report.week}` : "?";
-    $("sims").textContent = report.simulations_per_game ? Number(report.simulations_per_game).toLocaleString() : "?";
+    $("slate").textContent = report.week ? `${report.season_type || "NFL"} WEEK ${report.week}` : "PENDING";
+    $("sims").textContent = report.simulations_per_game ? Number(report.simulations_per_game).toLocaleString() : "PENDING";
     $("generated").textContent = prettyTime(report.generated_at_local || report.generated_at_utc);
-    $("games").textContent = String(report.game_count ?? "?");
+    $("games").textContent = String(report.game_count ?? "PENDING");
     const singles = verified && Array.isArray(report.singles) ? report.singles : [];
     const parlays = verified && Array.isArray(report.parlays) ? report.parlays : [];
     const nextReportId = verified ? (report.report_id || null) : null;
@@ -433,7 +443,7 @@ async function refresh() {
     renderSingles();
     if (customParlayIds.length >= CUSTOM_PARLAY_MIN_LEGS) requestCustomParlayQuote();
     $("parlayCards").innerHTML = parlays.length ? parlays.map(parlayCard).join("") : empty("parlays");
-    $("footerStatus").textContent = `${running ? "ODIN engine running" : !verified ? "OUTDATED MODEL: predictions temporarily withheld" : "Verified Ichabod output"} ? ${prettyTime(data.server_time_utc)}`;
+    $("footerStatus").textContent = `${running ? "ODIN engine running" : !verified ? "No published picks available" : "Published Ichabod picks"} | ${prettyTime(data.server_time_utc)}`;
   } catch (error) {
     if (sequence !== refreshSequence) return;
     latestSingles = [];
@@ -450,8 +460,8 @@ async function refresh() {
     $("publishedSingles").textContent = "0";
     $("parlayCount").textContent = "0";
     $("publishedParlays").textContent = "0";
-    $("singleCards").innerHTML = empty("verified picks");
-    $("parlayCards").innerHTML = empty("verified parlays");
+    $("singleCards").innerHTML = empty("picks");
+    $("parlayCards").innerHTML = empty("parlays");
     $("footerStatus").textContent = String(error);
   }
 }
@@ -519,4 +529,3 @@ setInterval(() => {
   loadSavedParlays();
   if (savedParlayWeek !== previousWeek) renderSavedParlays();
 }, 60000);
-
