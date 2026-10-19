@@ -357,7 +357,7 @@ function renderPerformance(summary) {
     $("performanceWeeks").innerHTML = "";
     return;
   }
-  $("performanceUpdated").textContent = Number(summary.recorded_count || 0).toLocaleString() + " VALID PREGAME POSITIONS | NOT VERIFIED WAGERS";
+  $("performanceUpdated").textContent = Number(summary.core_forecast_count || 0).toLocaleString() + " TIMESTAMP-VERIFIED ENGINE GAME FORECASTS | NOT BETTING TICKETS";
   const wins = Number(summary.total_wins || 0);
   const losses = Number(summary.total_losses || 0);
   const pushes = Number(summary.total_pushes || 0);
@@ -369,11 +369,17 @@ function renderPerformance(summary) {
     cell("GAME WINNER WINS",wins) + cell("GAME WINNER LOSSES",losses) +
     cell("GAME WINNER HIT RATE",rateOf({wins,losses})) +
     cell("GAME WINNER PUSHES",pushes) + cell("GAME WINNER PENDING",pending) +
-    cell("ALL VALID PREGAME POSITIONS",Number(summary.recorded_count || 0)) +
+    cell("TIMESTAMP-VERIFIED GAME FORECASTS",Number(summary.core_forecast_count || 0)) +
+    cell("SCHEDULED REGULAR-SEASON GAMES",Number(summary.scheduled_game_count || 0)) +
+    cell("MISSING PRE-KICKOFF FORECASTS",Number(summary.missing_eligible_forecasts || 0)) +
+    cell("ELIGIBLE PUBLISHED MARKET POSITIONS",Number(summary.recorded_count || 0)) +
+    cell("ELIGIBLE PUBLISHED GAME PICKS",
+       String(summary.published_winner_record?.wins ?? 0) + " W / " +
+       String(summary.published_winner_record?.losses ?? 0) + " L") +
     cell("EXCLUDED AFTER KICKOFF",Number(summary.excluded?.after_kickoff || 0)) +
     cell("EXCLUDED IMPOSSIBLE MODEL",Number(summary.excluded?.model_not_available_at_publication || 0)) +
     cell("ARCHIVED FORECAST REVISIONS",Number(summary.archived_forecast_revisions || 0));
-  const labels = {winner:"GAME WINNER",h2h:"PAPER MONEYLINE",spreads:"PAPER SPREAD",totals:"PAPER OVER / UNDER",
+  const labels = {winner:"PUBLISHED GAME PICK",h2h:"PAPER MONEYLINE",spreads:"PAPER SPREAD",totals:"PAPER OVER / UNDER",
     parlay_2:"2-LEG MODEL PARLAY",parlay_3:"3-LEG MODEL PARLAY",parlay_4:"4-LEG MODEL PARLAY",
     parlay_5:"5-LEG MODEL PARLAY",parlay_6:"6-LEG MODEL PARLAY"};
   const summaryRow = x => '<div><span>' + esc(labels[x.category] || x.category) +
@@ -382,14 +388,25 @@ function renderPerformance(summary) {
   const categories = Array.isArray(summary.categories) ? summary.categories : [];
   $("performanceCategories").innerHTML = categories.map(summaryRow).join("");
   const weeks = Array.isArray(summary.weekly) ? summary.weekly : [];
+  const gameRow = game => '<div><span>' + esc(game.away) + ' @ ' + esc(game.home) +
+    '</span><strong>' + (game.selection
+      ? 'ODIN: ' + esc(game.selection) + ' | ' + esc(game.grade) +
+        (game.final_home != null ? ' | FINAL: ' + esc(game.final_away) + '-' + esc(game.final_home) : '')
+      : 'NO VERIFIED PREGAME FORECAST') + '</strong></div>';
   $("performanceWeeks").innerHTML = weeks.map(week =>
     '<section class="week-results"><header><span>WEEK ' + esc(week.week) +
-    '</span><strong>' + esc(week.wins) + ' W / ' + esc(week.losses) + ' L</strong><b>' +
-    esc(rateOf(week)) + '</b></header><small>' + esc(week.total) + ' PICKS | ' +
+    '</span><strong>ENGINE: ' + esc(week.wins) + ' W / ' + esc(week.losses) + ' L</strong><b>' +
+    esc(rateOf(week)) + '</b></header><small>' +
+    esc(week.eligible_core_forecasts) + ' OF ' + esc(week.scheduled_games) +
+    ' SCHEDULED GAMES HAVE VERIFIED ENGINE FORECASTS | ' +
     esc(week.pushes) + ' PUSHES | ' + esc(week.pending) + ' PENDING</small>' +
     '<div class="week-result-categories">' +
     (Array.isArray(week.categories) ? week.categories.map(summaryRow).join("") : "") +
-    '</div></section>'
+    '</div><details class="week-game-list"><summary>VIEW ALL ' +
+    esc(week.scheduled_games) + ' GAME RESULTS / MISSING RECORDS</summary>' +
+    '<div class="week-result-categories">' +
+    (Array.isArray(week.games) ? week.games.map(gameRow).join("") : "") +
+    '</div></details></section>'
   ).join("");
 }
 
