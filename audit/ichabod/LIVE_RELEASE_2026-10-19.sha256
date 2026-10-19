@@ -24,7 +24,7 @@ a6dca0023de54a2c2f0c73f55aa5aafb198a60d84d0e287ad28517a9c8114942  /home/the_foun
 a1ee5bcc61022297052ab84eb8b11d942632205403faa0d3a0dc2be087631143  /home/the_founder/.local/share/odin-lineforge-nfl/app/src/odin_nfl/feature_builder.py
 39a070aaa1c023da225ed7c39a0754a740436c3c5315289912627e235276a688  /home/the_founder/.local/share/odin-lineforge-nfl/app/src/odin_nfl/historical_policy.py
 d40346fc901146e4a946a48011f89e327b2c927af403e3f63894c0642e76e022  /home/the_founder/.local/share/odin-lineforge-nfl/app/src/odin_nfl/learning.py
-2fd47cb5ac690709db30c95e8be3daddd250ee8508a46dddb6d37f792ca7b8c2  /home/the_founder/.local/share/odin-lineforge-nfl/app/src/odin_nfl/live.py
+ff5caf919e0d3a1b8118402198713616f470d39cd57cab0e1dbe14d931eb65de  /home/the_founder/.local/share/odin-lineforge-nfl/app/src/odin_nfl/live.py
 58cc379b7e71689a3164d4c1a19147afd15cfc457bb4c94250f8f3d58689636b  /home/the_founder/.local/share/odin-lineforge-nfl/app/src/odin_nfl/live_providers.py
 6b03c70a897205f6b0f468e2be24d38d539a296c283e2e528de06a295f20a236  /home/the_founder/.local/share/odin-lineforge-nfl/app/src/odin_nfl/models.py
 3c58c7e6e3c800f842b52e5b4115e3f3b43bd33913aaf4f0d0a7178cdf96ee6f  /home/the_founder/.local/share/odin-lineforge-nfl/app/src/odin_nfl/pick_ledger.py
@@ -37,6 +37,7 @@ c31c8ac41152b1382ae0460b161f7db8be1304fa8c24e5eef0e099a05ba6e9a6  /home/the_foun
 3ce3d2a44a5783dac23f61a2b3e13cf56122059ed1c1c2ad3e73aa136fd3cbfb  /home/the_founder/.local/share/odin-lineforge-nfl/app/tests/test_player_defense_integration.py
 323e1f8b38b9877acdf22f5b0059a11ce77eda716b6ece6fc735fce0b8fd69a7  /home/the_founder/.local/share/odin-lineforge-nfl/app/tests/test_pregame_scorecard.py
 0b29fd31f613451668827c97d41efb37c0035cc1bb901a5bc201dc22e3bc2354  /home/the_founder/.local/share/odin-lineforge-nfl/app/tests/test_ui_evidence.py
+a1e72ee48ce1b4fba7afd3fe08c3d538827f2b24bf8c337a245b3c149d335548  /home/the_founder/.local/share/odin-lineforge-nfl/app/tests/test_week_selection_20261019.py
 648bb4f1c14d8c9090db60024e32b35ea06b3df1fc37c7796a55be1e158eca9f  /home/the_founder/.local/share/odin-lineforge-nfl/control/odin_control.py
 61e0502bd9a60d8bce345a8b182da317fccce5e1d010956e3003e31c3b6177a5  /home/the_founder/.local/share/odin-lineforge-nfl/control/odin_public.py
 bf15cf7808f264ade91674a3a3e3bbd6185a266a4261ec0ce90ca7c2ca40d9f5  /home/the_founder/.local/share/odin-lineforge-nfl/control/static/app.js
