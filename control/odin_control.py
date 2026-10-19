@@ -352,7 +352,9 @@ def _published_performance() -> dict:
                 "betting_optimizer_active","performance_scope","weekly",
                 "recorded_count","total_pushes","total_pending",
                 "archived_forecast_revisions","excluded","historic_archive",
-                "no_verified_placed_bets",
+                "no_verified_placed_bets","game_accuracy_source",
+                "accuracy_kind","core_forecast_count","scheduled_game_count",
+                "missing_eligible_forecasts","published_winner_record",
             )
         }
     except (ValueError,OSError,json.JSONDecodeError):
