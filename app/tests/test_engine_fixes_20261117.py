@@ -223,3 +223,71 @@ def test_resilient_news_circuit_breaker_skips_dead_source():
         assert client.search_team(team) == team
     assert calls["dead"] == 4  # two teams x two attempts, then circuit open
     assert calls["ok"] == 5
+
+
+def _espn_payload(players):
+    return {"athletes": [{"items": [
+        {"fullName": n, "position": {"abbreviation": pos},
+         "injuries": ([{"status": st, "date": "2026-11-17T22:00Z"}] if st else [])}
+        for n, pos, st in players]}]}
+
+
+def test_espn_roster_client_retries_then_succeeds():
+    from odin_nfl.freshness import EspnRosterClient
+    calls = {}
+    def fetch(url, timeout):
+        calls[url] = calls.get(url, 0) + 1
+        if calls[url] == 1:
+            raise TimeoutError("first attempt fails")
+        return _espn_payload([("Some Player", "WR", "")])
+    out = EspnRosterClient(fetch=fetch, sleep=lambda s: None).fetch_all()
+    assert len(out["rosters"]) == 32 and not out["errors"]
+    assert all(v == 2 for v in calls.values())
+
+
+def test_espn_roster_client_reports_team_when_all_attempts_fail():
+    from odin_nfl.freshness import EspnRosterClient
+    def fetch(url, timeout):
+        if "/teams/11/" in url:
+            raise TimeoutError("down")
+        return _espn_payload([("P", "WR", "")])
+    out = EspnRosterClient(fetch=fetch, sleep=lambda s: None, attempts=3).fetch_all()
+    assert "IND" in out["errors"] and "IND" not in out["rosters"]
+
+
+def test_espn_departures_need_positive_evidence_elsewhere():
+    from odin_nfl.freshness import espn_departures
+    from odin_nfl.player_impact import key
+    rosters = {"IND": {"players": {key("Jonathan Taylor"): {}}},
+               "KC": {"players": {key("Josh Downs"): {}}},
+               "SF": {"players": {}}}
+    recent = {"IND": [{"name": "Josh Downs", "position": "WR"}, {"name": "Jonathan Taylor", "position": "RB"},
+                      {"name": "Hollywood Brownish", "position": "WR"}]}
+    out = espn_departures(recent, rosters, target_week=11)
+    assert [(r["team"], r["player_name"]) for r in out["rows"]] == [("IND", "Josh Downs")]
+    assert out["departures"][0]["new_team"] == "KC"
+    assert out["unmatched_recent_players"] == {"IND": 1}  # no false departure
+
+
+def test_espn_injury_rows_map_designations():
+    from odin_nfl.freshness import espn_injury_rows
+    from odin_nfl.player_impact import key
+    rosters = {"HOU": {"players": {
+        key("A"): {"name": "A", "position": "WR", "injury_status": "Questionable"},
+        key("B"): {"name": "B", "position": "RB", "injury_status": "Injured Reserve"},
+        key("C"): {"name": "C", "position": "QB", "injury_status": ""}}}}
+    rows = espn_injury_rows(rosters, ["HOU"], 11)
+    assert sorted((r["full_name"], r["report_status"]) for r in rows) == [("A", "Questionable"), ("B", "Out")]
+
+
+def test_guard_keys_on_freshness_not_gap_size(tmp_path):
+    from odin_nfl.market import MarketEvaluator
+    ev = MarketEvaluator(Database(tmp_path / 'f.sqlite3'))
+    # No verification context (replay/tests): no freshness guard at all.
+    assert ev.verification is None
+    fresh = {"HOU": {"roster_fresh": True, "injury_report": True, "news": True},
+             "IND": {"roster_fresh": True, "injury_report": True, "news": True}}
+    ev.verification = fresh
+    assert ev._verified("HOU", "IND")  # fresh: large gaps are not suppressed
+    ev.verification = {**fresh, "IND": {"roster_fresh": False, "injury_report": True, "news": True}}
+    assert not ev._verified("HOU", "IND")  # stale after refresh: guarded

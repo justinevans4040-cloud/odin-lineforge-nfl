@@ -252,11 +252,16 @@ class MarketEvaluator:
                     no_vig[_quote_id(q)] = p
 
         decisions: list[MarketDecision] = []
-        guard = self.disagreement()
         market_margin = market_home_margin(quotes, str(game['home_team']))
         gap = None if market_margin is None else abs(forecast.expected_margin - market_margin)
-        disagreement_flag = bool(
-            guard and gap is not None and gap > float(guard['threshold_points'])
+        # Evidence (settled 2026 games, see FIX_LOG): when roster inputs were
+        # current, ODIN's disagreements with the market were not errors (ATS
+        # 61-47, value-side ML ROI +12.8%); when they were stale, they were
+        # (ATS 16-21, ML ROI -21.4%, Brier 0.207 vs market 0.181). So the
+        # guard keys on input freshness after the refresh step, not on the
+        # size of the gap. Unknown context (no verification passed) = no guard.
+        stale_flag = bool(
+            self.verification is not None
             and not self._verified(str(game['home_team']), str(game['away_team'])))
         policy=active_parameters(self.database)
         readiness=market_readiness(self.database)
@@ -285,18 +290,24 @@ class MarketEvaluator:
                 reasons = [f'core_fair={fair:.4f}',f'push={push:.4f}',f'ev={ev:.4f}']
                 if edge is not None:
                     reasons.append(f'no_vig_edge={edge:.4f}')
+                # The fixed edge cap is applied only when inputs are not
+                # verified fresh; with fresh inputs the evidence shows large
+                # disagreements were not errors (see stale_flag above). The
+                # extreme-EV cap stays: it guards against bad quotes.
                 tier, honesty_reasons = publication_honesty_gate(
-                    tier, ev=ev, edge=edge, season_type=season_type
+                    tier, ev=ev, edge=(None if (self.verification is not None and not stale_flag) else edge),
+                    season_type=season_type
                 )
                 reasons.extend(honesty_reasons)
-                if disagreement_flag:
-                    # Model and market disagree by more than ODIN's q95 normal
-                    # gap and roster/injury/news inputs are not all verified
-                    # fresh: the model is likely missing information.
+                if stale_flag:
+                    # Inputs still unverified after every refresh source was
+                    # tried: the forecast may be missing information, so it
+                    # is not a bet (the cycle also raises a health alert).
                     if tier in ('ACTIONABLE','VALUE_LEAN'):
                         tier='WATCHLIST'
-                    reasons.append('model_market_disagreement')
-                    reasons.append(f'market_gap={gap:.1f}>q95={float(guard["threshold_points"]):.1f}_unverified_inputs')
+                    reasons.append('stale_inputs_after_refresh')
+                    if gap is not None:
+                        reasons.append(f'market_gap={gap:.1f}')
                 if tier in ('ACTIONABLE','VALUE_LEAN') and sample_gate_blocks(readiness,q.market_type):
                     # Uncalibrated market (e.g. totals) below prospective sample
                     # minimums: model-only, never an actionable bet.

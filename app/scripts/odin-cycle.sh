@@ -60,7 +60,16 @@ else
     exit 1
   fi
   echo "ODIN_ODDS_FETCH: fetch-odds.py (action_network+espn+odds_gap+bovada)" >&2
-  if ! "$PYTHON" "$FETCH_ODDS_SCRIPT" "$ODDS_OUT"; then
+  # Stale odds are refreshed, not skipped: retry the multi-source fetch
+  # before any fallback, and alert loudly if every attempt fails.
+  odds_ok=0
+  for attempt in 1 2 3; do
+    if "$PYTHON" "$FETCH_ODDS_SCRIPT" "$ODDS_OUT"; then odds_ok=1; break; fi
+    echo "ODIN_ODDS_FETCH_RETRY: attempt ${attempt} failed" >&2
+    sleep $(( attempt * 20 ))
+  done
+  if [[ "$odds_ok" != "1" ]]; then
+    echo "ODIN_DATA_HEALTH_ALERT {\"input\": \"odds\", \"unverified_after_refresh\": [\"all_sources_failed_3_attempts\"]}" >&2
     _odds_fetch_failed "fetch-odds"
   fi
 fi

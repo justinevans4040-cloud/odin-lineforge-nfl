@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import hashlib
 import shutil
 import math
@@ -467,6 +468,16 @@ class LiveWeekRunner:
             for q in quotes: by_game[q.game_id].append(q)
             status_fn=getattr(self.data,'verification_status',None)
             verification=status_fn() if callable(status_fn) else None
+            refresh_fn=getattr(self.data,'refresh_log',None)
+            if callable(refresh_fn):
+                for entry in refresh_fn():
+                    print('ODIN_DATA_REFRESH '+json.dumps(entry,sort_keys=True,default=str))
+            alerts_fn=getattr(self.data,'data_health_alerts',None)
+            data_alerts=alerts_fn() if callable(alerts_fn) else []
+            for alert in data_alerts:
+                # Every refresh source failed for this team/input: loud, never silent.
+                print('ODIN_DATA_HEALTH_ALERT '+json.dumps(alert,sort_keys=True),file=sys.stderr)
+                print('ODIN_DATA_HEALTH_ALERT '+json.dumps(alert,sort_keys=True))
             evaluator=MarketEvaluator(self.db,verification=verification)
             if evaluator.disagreement():
                 print('ODIN_MARKET_GUARD '+json.dumps(evaluator.disagreement(),sort_keys=True))
@@ -523,6 +534,12 @@ class LiveWeekRunner:
             'failed_checks': sorted(k for k,v in (context_health.get('checks') or {}).items() if not v),
             'mode': context_health.get('mode','LIVE'),
         }
+        alerts_fn=getattr(self.data,'data_health_alerts',None)
+        if callable(alerts_fn):
+            report.data['research_input_quality']['data_health_alerts']=alerts_fn()
+        refresh_fn=getattr(self.data,'refresh_log',None)
+        if callable(refresh_fn):
+            report.data['research_input_quality']['refresh_log']=refresh_fn()
         if season_type.upper() == "REG" and season >= 2026:
             report.data.update(full_week_slate(
                 report.data, schedule, self.reports_dir,

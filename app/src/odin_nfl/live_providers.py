@@ -20,6 +20,8 @@ from .live import (
 )
 from .player_impact import assess_players
 from .roster_moves import detect_departures
+from .freshness import EspnRosterClient, espn_departures, espn_injury_rows
+from .player_impact import key as _player_key
 from .offline_cache import LocalFootballCache
 from .sources.base import SourceObservation
 from .sources.odds_api import normalize_odds_api
@@ -196,6 +198,11 @@ class NflverseLiveDataProvider:
         self._target_week = 1
         self._injury_report_rows = []
         self._roster_moves = {}
+        self.roster_client = None
+        self._espn_data = None
+        self._injury_verified_teams: set[str] = set()
+        self._roster_fresh_teams: set[str] = set()
+        self._refresh_log: list[dict[str, Any]] = []
         self._depth_rows = []
         cache_root=cache_dir or os.environ.get('ODIN_OFFLINE_CACHE')
         self.cache=LocalFootballCache(cache_root) if cache_root else None
@@ -299,21 +306,43 @@ class NflverseLiveDataProvider:
         self._slate_teams={t for x in selected for t in (x.game.home_team,x.game.away_team)}
         return selected
 
+    def espn_rosters(self) -> dict[str,Any]:
+        """Current ESPN rosters (fetched once per run, with retries)."""
+        if self._espn_data is None:
+            if self.offline_active:
+                self._espn_data={'rosters':{},'errors':{'all':'offline'}}
+            else:
+                client=self.roster_client or EspnRosterClient()
+                try:
+                    self._espn_data=client.fetch_all()
+                except Exception as exc:
+                    self._espn_data={'rosters':{},'errors':{'all':f'{type(exc).__name__}: {exc}'}}
+        return self._espn_data
+
     def verification_status(self) -> dict[str,dict[str,bool]]:
-        """Per-team freshness of roster/injury/news inputs for this run."""
-        moves=self._roster_moves or {}
-        injuries=self._coverage.get('injuries') or {}
-        official=set(injuries.get('official_report_teams') or [])|set(injuries.get('official_gap_filled_teams') or [])
-        failed_news=set(getattr(self,'_news_failed_teams',set()))|{_canon_team(t) for t in (self._smart_context_meta or {}).get('unverified_teams') or []}
+        """Per-team freshness of roster/injury/news inputs AFTER refresh."""
+        failed_news=set(getattr(self,'_news_failed_teams',set()))
         out={}
         for team in getattr(self,'_slate_teams',set()):
             canon=_canon_team(team)
             out[team]={
-                'roster_fresh':bool(moves.get('fresh')),
-                'injury_report':canon in official,
+                'roster_fresh':canon in self._roster_fresh_teams,
+                'injury_report':canon in self._injury_verified_teams,
                 'news':canon not in failed_news and team not in failed_news,
             }
         return out
+
+    def data_health_alerts(self) -> list[dict[str,Any]]:
+        """Inputs still unverified after every refresh source was tried."""
+        alerts=[]
+        for team,status in sorted(self.verification_status().items()):
+            failed=[k for k,v in status.items() if not v]
+            if failed:
+                alerts.append({'team':team,'unverified_after_refresh':failed})
+        return alerts
+
+    def refresh_log(self) -> list[dict[str,Any]]:
+        return list(self._refresh_log)
 
     def load_team_states(self,season:int) -> dict[str,TeamState]:
         seasons=list(range(max(1999,season-self.history_seasons),season))
@@ -467,6 +496,27 @@ class NflverseLiveDataProvider:
                 except Exception:
                     try: rows=_records(self.loader.rosters(seasons=season))
                     except Exception: rows=[]
+        # Freshness refresh: every slate team without a current report from
+        # the primary sources gets ESPN's current injury designations.
+        slate={_canon_team(t) for t in getattr(self,'_slate_teams',set())}
+        covered=set(official_teams)|{_canon_team(t) for t in gap_filled}
+        for row in rows:
+            try:
+                if row.get('week') is not None and int(float(row.get('week')))==int(week):
+                    covered.add(_canon_team(str(row.get('team') or row.get('team_abbr') or row.get('club') or '')))
+            except (TypeError,ValueError):
+                pass
+        espn_filled=[]
+        missing=sorted(slate-covered)
+        if missing and not self.offline_active:
+            espn=self.espn_rosters()
+            have={_canon_team(t) for t in (espn.get('rosters') or {})}
+            fill=[t for t in missing if t in have]
+            rows=list(rows)+espn_injury_rows(espn.get('rosters') or {},fill,week)
+            espn_filled=fill
+            self._refresh_log.append({'input':'injuries','stale_teams':missing,'refreshed_from':'espn_roster_injuries','refreshed_teams':fill,
+                                      'failed_teams':[t for t in missing if t not in have]})
+        self._injury_verified_teams=(covered|set(espn_filled))&slate if slate else covered|set(espn_filled)
         impacts=defaultdict(float)
         selected=[]
         for row in rows:
@@ -494,6 +544,8 @@ class NflverseLiveDataProvider:
             'official_report_teams':sorted(official_teams),
             'official_report_url':official_url,
             'official_gap_filled_teams':sorted(set(gap_filled)),
+            'espn_filled_teams':sorted(espn_filled),
+            'verified_teams':sorted(self._injury_verified_teams),
             'fetched_at':fetched_at,
             'primary_error':injury_error,
         }
@@ -540,6 +592,25 @@ class NflverseLiveDataProvider:
                 except Exception as error:
                     extra_coverage['trades_error']=f'{type(error).__name__}: {error}'
             moves=detect_departures(snaps=snap_rows,weekly_rosters=weekly,trades=trades,season=season,target_week=week)
+            # Freshness refresh: nflverse rosters/trades lag; confirm every
+            # recent player against ESPN's current rosters and add moves.
+            espn=self.espn_rosters()
+            recent=defaultdict(list)
+            recent_weeks=set(moves.get('snap_weeks') or [])
+            for r in snap_rows:
+                try: wk=int(float(r.get('week') or 0))
+                except (TypeError,ValueError): continue
+                if wk in recent_weeks and max(float(r.get('offense_pct') or 0),float(r.get('defense_pct') or 0))>0:
+                    recent[_canon_team(str(r.get('team') or ''))].append({'name':r.get('player'),'position':r.get('position'),'pfr_player_id':r.get('pfr_player_id')})
+            already={(_canon_team(d['team']),_player_key(d['player'])) for d in moves.get('departures') or []}
+            extra=espn_departures(recent,espn.get('rosters') or {},already=already,target_week=week)
+            moves={**moves,'rows':[*moves['rows'],*extra['rows']],'departures':[*moves.get('departures',[]),*extra['departures']],
+                   'espn_unmatched_recent_players':extra['unmatched_recent_players'],'espn_roster_errors':espn.get('errors') or {}}
+            nflverse_fresh=bool(moves.get('fresh'))
+            self._roster_fresh_teams={_canon_team(t) for t in (espn.get('rosters') or {})}|({_canon_team(t) for t in getattr(self,'_slate_teams',set())} if nflverse_fresh else set())
+            self._refresh_log.append({'input':'rosters','nflverse_roster_week':moves.get('roster_week'),'nflverse_fresh':nflverse_fresh,
+                                      'espn_teams':len(espn.get('rosters') or {}),'espn_added_departures':len(extra['rows']),
+                                      'failed_teams':sorted(espn.get('errors') or {})})
             roster_rows=moves['rows']
             self._roster_moves=moves
             extra_coverage['roster_moves']={k:v for k,v in moves.items() if k!='rows'}
@@ -616,11 +687,32 @@ class NflverseLiveDataProvider:
             news['valid_games']+=1
             news['sources'].add(str(cached.get('source') or 'unknown'))
             if int(cached.get('evidence_count') or 0)>0: self._coverage['news']['with_evidence']+=1
-            return {
+            result={
                 'home_availability': float(cached.get('home_availability') or 0.0),
                 'away_availability': float(cached.get('away_availability') or 0.0),
                 'source': str(cached.get('source') or 'ollama+gdelt'),
             }
+            # Freshness refresh: teams the enrichment step could not verify
+            # are re-fetched now (GDELT -> ESPN team news, with retries) and
+            # the refreshed evidence replaces the unverified value.
+            stale={_canon_team(t) for t in (self._smart_context_meta or {}).get('unverified_teams') or []}
+            for side,abbr in (('home',item.game.home_team),('away',item.game.away_team)):
+                if _canon_team(abbr) not in stale:
+                    continue
+                if self.offline_active or self.news_client is None:
+                    self._news_failed_teams=set(getattr(self,'_news_failed_teams',set()))|{abbr}
+                    continue
+                try:
+                    obs=self.news_client.search_team(TEAM_ABBR_TO_NAME.get(abbr,abbr),players=(),timespan='3d',max_records=75)
+                    self._archive(obs,'news')
+                    payload=obs.payload if isinstance(obs.payload,dict) else {}
+                    result[f'{side}_availability']=_news_score(payload)
+                    result['source']=f"{result['source']}+refreshed:{obs.source}"
+                    self._refresh_log.append({'input':'news','team':abbr,'refreshed_from':obs.source,'articles':len(payload.get('articles') or [])})
+                except Exception as exc:
+                    self._news_failed_teams=set(getattr(self,'_news_failed_teams',set()))|{abbr}
+                    self._refresh_log.append({'input':'news','team':abbr,'failed':f'{type(exc).__name__}: {exc}'[:200]})
+            return result
         if self.offline_active:
             return {'home_availability':0.0,'away_availability':0.0,'source':'offline-unavailable'}
         if self.news_client is None: return {'home_availability':0.0,'away_availability':0.0,'source':'news-unavailable'}
