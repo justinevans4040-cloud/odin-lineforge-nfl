@@ -377,4 +377,3 @@ def main(argv=None):
         if temporary.exists():temporary.unlink()
     print("COMPLETE",ns.output,"SIMULATIONS",ns.simulations,"DURATION",result["elapsed_seconds"],"TOP",top[:10],flush=True)
 if __name__=="__main__":main()
-

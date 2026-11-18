@@ -187,4 +187,3 @@ def settle_schedule_rows(database: Database, rows) -> dict[str, int]:
     if unmatched:
         print(f"ODIN_SETTLEMENT_WARNING: {unmatched} final-score game(s) did not match ODIN database IDs")
     return {"settled": settled, "skipped": skipped, "errors": errors}
-

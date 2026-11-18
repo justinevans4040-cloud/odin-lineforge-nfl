@@ -199,4 +199,3 @@ def test_feed_cannot_hide_games_by_omitting_week_metadata(tmp_path):
     p.write_text(json.dumps({"season":2026,"weeks":[3],"games":[row]}))
     with pytest.raises(RuntimeError,match="missing from finals feed"):
         verify_completed_game_coverage(db,p)
-

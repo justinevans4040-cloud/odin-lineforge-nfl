@@ -18,6 +18,7 @@ from .live import (
     normalize_schedule_rows,
     select_kickoff_weather,
 )
+from .player_impact import assess_players
 from .offline_cache import LocalFootballCache
 from .sources.base import SourceObservation
 from .sources.odds_api import normalize_odds_api
@@ -191,6 +192,9 @@ class NflverseLiveDataProvider:
         self.loader=loader; self.archive=archive; self.geocoder=geocoder; self.weather_clients=list(weather_clients); self.news_client=news_client
         self.history_seasons=max(1,int(history_seasons)); self.schedule_rows=schedule_rows; self._personnel={}; self._schedule_personnel={}; self._coverage={}
         self.official_injury_client=official_injury_client
+        self._target_week = 1
+        self._injury_report_rows = []
+        self._depth_rows = []
         cache_root=cache_dir or os.environ.get('ODIN_OFFLINE_CACHE')
         self.cache=LocalFootballCache(cache_root) if cache_root else None
         self.offline_active=os.environ.get('ODIN_OFFLINE','0')=='1'
@@ -252,6 +256,7 @@ class NflverseLiveDataProvider:
         if self.archive is not None: self.archive.store(obs,capability)
 
     def load_schedule(self,season:int,season_type:str,week:int) -> list[LiveScheduleGame]:
+        self._target_week = int(week)
         if self.schedule_rows is not None:
             rows=_records(self.schedule_rows)
             source='operator_schedule_json'
@@ -296,6 +301,29 @@ class NflverseLiveDataProvider:
             if self.offline_active:
                 raise RuntimeError('offline mode requested')
             rows=_records(self.loader.play_by_play(seasons=seasons))
+            # Finished weeks of THIS season must influence next week's ratings.
+            # Never load target-week or future-week play data into a forecast.
+            current_rows=[]
+            if self._target_week > 1:
+                try:
+                    candidates=_records(self.loader.play_by_play(seasons=[season]))
+                    current_rows=[
+                        r for r in candidates
+                        if int(float(r.get('season') or 0)) == int(season)
+                        and 0 < int(float(r.get('week') or 0)) < self._target_week
+                        and str(r.get('season_type') or 'REG').upper()=='REG'
+                    ]
+                except Exception as current_error:
+                    self._coverage['current_season_error']=f'{type(current_error).__name__}: {current_error}'
+            rows.extend(current_rows)
+            self._coverage['team_form']={
+                'history_seasons':seasons,'current_season':season,
+                'target_week':self._target_week,
+                'eligible_current_season_plays':len(current_rows),
+                'eligible_current_weeks':sorted({
+                    int(float(r.get('week') or 0)) for r in current_rows
+                }),
+            }
         except Exception as exc:
             if self.cache is None:
                 raise
@@ -321,6 +349,15 @@ class NflverseLiveDataProvider:
         personnel={}
         try:
             depth=_records(self.loader.depth_charts(seasons=season))
+            latest_dates={}
+            for r in depth:
+                t=_canon_team(str(r.get('team') or ''))
+                if t:latest_dates[t]=max(latest_dates.get(t,''),str(r.get('dt') or ''))
+            self._depth_rows=[
+                r for r in depth
+                if str(r.get('dt') or '') == latest_dates.get(
+                    _canon_team(str(r.get('team') or '')))
+            ]
             snaps=_records(self.loader.snap_counts(seasons=season-1))
             roster=_records(self.loader.rosters(seasons=season))
             states,personnel=enrich_team_states_with_personnel(states,rows,depth,snaps,roster,season=season,expected_qbs=self._schedule_personnel)
@@ -406,6 +443,7 @@ class NflverseLiveDataProvider:
             penalty=_status_penalty(row)
             impacts[team]+=penalty
             selected.append(row)
+        self._injury_report_rows = list(selected)
         clipped={team:max(-1.0,min(0.0,value)) for team,value in impacts.items()}
         if self.cache is not None:
             try: self.cache.save_injuries(season,week,clipped)
@@ -426,6 +464,59 @@ class NflverseLiveDataProvider:
             'official_report_current':official_current,'source_url':official_url,'primary_error':injury_error,
         }),'injuries')
         return clipped
+
+    def load_player_impacts(self, season:int, week:int) -> Mapping[str,Any]:
+        """All offensive/defensive starters and rotations, with role-level injuries."""
+        if self.offline_active:
+            self._coverage['player_availability']={'source':'offline_fallback'}
+            return {}
+        try:
+            snap_rows=_records(self.loader.snap_counts(seasons=season))
+            stat_rows=_records(self.loader.player_stats(seasons=season,summary_level='week'))
+            extra_coverage={}
+            try:
+                defense_rows=_records(self.loader.pfr_defense(seasons=season))
+                extra_coverage['advanced_defense_rows']=len(defense_rows)
+            except Exception as error:
+                defense_rows=[]
+                extra_coverage['advanced_defense_error']=f'{type(error).__name__}: {error}'
+            try:
+                fantasy_rows=_records(self.loader.fantasy_opportunity(seasons=season))
+                extra_coverage['fantasy_opportunity_rows']=len(fantasy_rows)
+            except Exception as error:
+                fantasy_rows=[]
+                extra_coverage['fantasy_opportunity_error']=f'{type(error).__name__}: {error}'
+            analysis=assess_players(
+                report_rows=self._injury_report_rows,
+                snaps=snap_rows,
+                stats=stat_rows,
+                depth=self._depth_rows,
+                advanced_defense=defense_rows,
+                fantasy_opportunity=fantasy_rows,
+                target_week=week,season=season,penalty_fn=_status_penalty,
+            )
+            self._coverage['player_availability']={
+                'source':'nflverse_snap_player_stats_depth+official_injury',
+                'target_week':week,
+                'prior_weeks':analysis['prior_weeks'],
+                'roster_players':analysis['roster_players'],
+                'starter_players':analysis['starter_players'],
+                'reported_starters':analysis['reported_starters'],
+                'affected_starters':analysis['affected_starters'],
+                **extra_coverage,
+            }
+            self._archive(SourceObservation.create(
+                'odin_individual_personnel',
+                datetime.now(timezone.utc).isoformat().replace('+00:00','Z'),
+                {'season':season,'week':week,'source':self._coverage['player_availability'],
+                 'players':analysis['players'],'team_impacts':analysis['team_impacts']}
+            ),'player_availability')
+            return analysis
+        except Exception as exc:
+            self._coverage['player_availability']={
+                'source':'unavailable','error':f'{type(exc).__name__}: {exc}',
+            }
+            return {}
 
     def weather_for(self,item:LiveScheduleGame) -> Mapping[str,Any]:
         if self.offline_active:
@@ -618,4 +709,3 @@ class JsonOddsSnapshotProvider:
             selection=home if sel0==_canon_team(home) else away if sel0==_canon_team(away) else q.selection
             result.append(MarketQuote(gid,q.market_type,selection,q.sportsbook,q.price_american,q.line,q.observed_at,'operator_odds_json'))
         return result
-

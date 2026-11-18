@@ -154,4 +154,3 @@ def verify_completed_game_coverage(db: Database, scores_path) -> dict[str, int]:
             + ",".join(str(x) for x in unresolved[:6])
         )
     return {"final_scores_checked": len(finals), "unsettled_finals": 0, "scheduled_finals_missing": 0}
-

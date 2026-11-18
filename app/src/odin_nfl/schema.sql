@@ -181,4 +181,3 @@ CREATE TABLE IF NOT EXISTS betting_policy_versions(
     parameters_json TEXT NOT NULL,
     metrics_json TEXT NOT NULL
 );
-

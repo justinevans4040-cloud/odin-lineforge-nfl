@@ -48,3 +48,11 @@ class NflverseLoader:
 
     def participation(self, seasons=None):
         return self._module().load_participation(seasons=seasons)
+
+    def pfr_defense(self, seasons=None):
+        return self._module().load_pfr_advstats(
+            seasons=seasons, stat_type='def', summary_level='week')
+
+    def fantasy_opportunity(self, seasons=None):
+        return self._module().load_ff_opportunity(
+            seasons=seasons, stat_type='weekly')

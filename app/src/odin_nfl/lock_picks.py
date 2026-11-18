@@ -118,4 +118,3 @@ def select_lock_picks(
             "bookmaker_odds_verified": False,
         }
     return answer
-

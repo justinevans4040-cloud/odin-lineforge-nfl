@@ -46,4 +46,3 @@ def test_full_season_simulation_has_no_invented_playoff_outcomes():
     assert sum(first["nfc_champion_probability"].values())==1.0
     assert all(0<=p<=1 for p in first["matchup_probability"].values())
     assert first["total_simulations"]==500
-

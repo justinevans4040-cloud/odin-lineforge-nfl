@@ -148,4 +148,3 @@ class BettingOptimizer:
                 (policy_id,datetime.now(timezone.utc).isoformat(),"active" if improved else "candidate",
                  fingerprint,json.dumps(proposed,sort_keys=True),json.dumps(metrics,sort_keys=True)))
         return {"reused": False, "activated": improved, "metrics": metrics}
-

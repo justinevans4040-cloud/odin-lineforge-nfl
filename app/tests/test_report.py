@@ -69,4 +69,3 @@ def test_report_embeds_three_lock_selections_from_same_odin_math():
         assert [leg["pick_id"] for leg in locks[key]["legs"]]==[
             leg["pick_id"] for leg in report.data["parlays"][str(n)]["legs"]
         ]
-

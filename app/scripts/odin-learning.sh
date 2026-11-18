@@ -115,3 +115,12 @@ echo "ODIN_LEARNING: grading archived pregame publications and updating betting 
 echo "ODIN_LEARNING: fitting guarded adaptive factor layer"
 "$PYTHON" -m odin_nfl --root "$ODIN_ROOT" learn-adaptive --min-samples "${ODIN_MIN_TRAIN_SAMPLES:-200}"
 
+
+# Always maintain a live challenger alongside the active adaptive model.
+# Experiments observe real pregame snapshots, and promote only after later
+# finished games support a measurable improvement. Failure is logged but
+# must not interrupt settling, grading, or main adaptive learning.
+echo "ODIN_LEARNING: advancing continuous prospective challenger experiments"
+if ! "$PYTHON" -m odin_nfl.experiment_loop --root "$ODIN_ROOT"; then
+  echo "ODIN_EXPERIMENT_WARN: challenger evaluation failed; incumbent unchanged" >&2
+fi

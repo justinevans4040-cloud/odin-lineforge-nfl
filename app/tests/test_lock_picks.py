@@ -78,4 +78,3 @@ def test_strong_probability_threshold_unaltered():
     locks=select_lock_picks(picks,parlays,times,generated_at_utc=stamp)
     assert locks["parlay_2"] is not None
     assert locks["parlay_3"] is None
-

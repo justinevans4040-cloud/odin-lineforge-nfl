@@ -33,4 +33,3 @@ Full source and database before this audit: `app_BEFORE/` and `odin_nfl_BEFORE.s
 
 ## Follow-up hostile coverage check
 The provider's top-level `weeks` list can itself omit previously played weeks. Removed the dependency on that list and independently checked every elapsed registered REG game for the declared season. A dedicated malicious-week-list regression was added. The staged suite now passes **154/154** tests.
-

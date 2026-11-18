@@ -99,4 +99,3 @@ def test_learning_fails_closed_when_final_not_settled(tmp_path):
         con.execute("INSERT INTO settlements VALUES(?,?,?,?,?,?)",
                     ("s1","2026_04_ATL_NO",24,45,"2026-10-06T12:00:00Z",1))
     assert verify_completed_game_coverage(db,path)["final_scores_checked"] == 1
-

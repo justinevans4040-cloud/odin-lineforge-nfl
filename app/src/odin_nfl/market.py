@@ -218,4 +218,3 @@ class MarketEvaluator:
                             (did,forecast.forecast_id,qid,fair,market_p,edge,ev,tier,canonical_json(reasons),now))
                 decisions.append(MarketDecision(did,qid,q.game_id,q.market_type,q.selection,q.sportsbook,q.line,q.price_american,fair,market_p,push,edge,ev,tier,tuple(reasons)))
         return decisions
-

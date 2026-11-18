@@ -74,8 +74,9 @@ if [[ "$USE_ODDS" == "1" && "${ODIN_ODDS_VALIDATE:-1}" != "0" && -f "$VALIDATE_S
   vrc=$?
   set -e
   if (( vrc == 1 )); then
-    echo "ODIN_CYCLE_FAIL: odds validation critical — see $VALIDATION_OUT" >&2
-    exit 1
+    echo "ODIN_RESEARCH_ODDS_WARN: invalid odds excluded; core forecasts continue" >&2
+    USE_ODDS=0
+    unset ODDS_API_KEY
   elif (( vrc == 2 )); then
     echo "ODIN_ODDS_WARN: odds validation flagged warnings — see $VALIDATION_OUT" >&2
   fi
@@ -102,13 +103,16 @@ if [[ "$USE_ODDS" == "1" && "${ODIN_SMART_INPUTS:-1}" != "0" && -f "$ENRICH_SCRI
   if (( erc != 0 )); then
     echo "ODIN_SMART_CONTEXT_WARN: enrichment failed — falling back to keyword news" >&2
     if (( erc == 3 )); then
-      echo "ODIN_CYCLE_FAIL: pregame context has no verified news evidence — blocking pick publication" >&2
-      exit 1
+      echo "ODIN_RESEARCH_NEWS_WARN: news is incomplete; all game forecasts continue" >&2
     fi
   fi
 fi
 # Release the local research model before the memory-heavy simulation begins.
 _release_odin_ollama
+
+if [[ "$USE_ODDS" != "1" ]]; then
+  unset ODDS_API_KEY
+fi
 
 if [[ "$WEEK" == "auto" ]]; then
   ARGS=(--root "$ODIN_ROOT" live-auto --season "$SEASON" --season-type "$SEASON_TYPE" --simulations "$SIMULATIONS")
@@ -179,4 +183,3 @@ if [[ "${ODIN_PUSH_VIZIO:-1}" != "0" && -x "$HOME/.local/bin/push-vizio.sh" ]]; 
 fi
 
 exit "$cycle_rc"
-

@@ -146,4 +146,3 @@ def test_parlay_winner_is_pinned_to_the_exact_published_engine_version(tmp_path)
             published_at="2026-09-08T01:00:00Z",
             published_picks=picks,
         )
-

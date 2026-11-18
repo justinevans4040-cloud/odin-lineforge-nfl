@@ -63,4 +63,3 @@ def test_all_straights_and_each_parlay_match_published_engine(tmp_path,monkeypat
     assert "executable bookmaker parlays" in html
     assert "NE -2.5" in html
     assert (tmp_path/"vizio/picks.html").read_bytes()==output.read_bytes()
-

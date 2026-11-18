@@ -31,6 +31,71 @@ def _load_events(path: Path) -> list[dict]:
     return payload
 
 
+def _canon_abbr(value: str) -> str:
+    abbr = str(value or '').upper().strip()
+    return {'WSH': 'WAS', 'JAC': 'JAX', 'LA': 'LAR'}.get(abbr, abbr)
+
+
+def _merge_schedule_events(events: list[dict]) -> list[dict]:
+    """Ensure every REG slate game has context, even if books lag a couple matchups."""
+    season = int(os.environ.get('ODIN_SEASON') or 2026)
+    season_type = os.environ.get('ODIN_SEASON_TYPE', 'REG').upper()
+    week_env = str(os.environ.get('ODIN_WEEK') or 'auto').strip().lower()
+    try:
+        from odin_nfl.live import detect_active_week
+        from odin_nfl.sources.nflverse import NflverseLoader
+        frame = NflverseLoader().schedules(seasons=season)
+        rows = frame.to_dicts() if hasattr(frame, 'to_dicts') else frame.to_dict(orient='records')
+        if week_env in ('', 'auto'):
+            week = detect_active_week(rows, season=season, season_type=season_type)
+        else:
+            week = int(week_env)
+    except Exception as exc:
+        print(f'SMART_CONTEXT_WARN: schedule merge skipped ({type(exc).__name__}: {exc})', file=sys.stderr)
+        return events
+    by_pair = {}
+    for event in events:
+        away = _canon_abbr(event.get('away_team'))
+        home = _canon_abbr(event.get('home_team'))
+        if away and home:
+            row = dict(event)
+            row['away_team'] = away
+            row['home_team'] = home
+            by_pair[(away, home)] = row
+    added = 0
+    for row in rows:
+        try:
+            if int(row.get('season') or 0) != season:
+                continue
+            if str(row.get('game_type') or '').upper() != season_type:
+                continue
+            if int(row.get('week') or -1) != week:
+                continue
+        except Exception:
+            continue
+        away = _canon_abbr(row.get('away_team'))
+        home = _canon_abbr(row.get('home_team'))
+        if not away or not home or (away, home) in by_pair:
+            continue
+        by_pair[(away, home)] = {
+            'id': f'{season}_{week:02d}_{away}_{home}',
+            'away_team': away,
+            'home_team': home,
+            'commence_time': str(row.get('gameday') or row.get('gametime') or ''),
+            'bookmakers': [],
+            'source': 'nflverse_schedule_fill',
+        }
+        added += 1
+    merged = list(by_pair.values())
+    if added:
+        print(
+            f'SMART_CONTEXT: filled {added} schedule games missing from odds '
+            f'(week={week} total={len(merged)})',
+            file=sys.stderr,
+        )
+    return merged
+
+
 def _headlines(payload: dict) -> list[str]:
     titles: list[str] = []
     seen: set[str] = set()
@@ -138,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
     checked_at = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
 
     try:
-        events = _load_events(args.odds_path)
+        events = _merge_schedule_events(_load_events(args.odds_path))
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         report = {'ok': False, 'checked_at': checked_at, 'error': str(exc), 'games': {}}
         out_path.write_text(json.dumps(report, indent=2), encoding='utf-8')
@@ -173,8 +238,8 @@ def main(argv: list[str] | None = None) -> int:
                 source_errors.append(f'gdelt:{abbr}:{type(exc).__name__}:{exc}')
 
     for event in events:
-        away = str(event.get('away_team') or '').upper()
-        home = str(event.get('home_team') or '').upper()
+        away = _canon_abbr(event.get('away_team'))
+        home = _canon_abbr(event.get('home_team'))
         if not away or not home:
             continue
         matchup = f'{away}@{home}'

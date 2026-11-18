@@ -206,14 +206,23 @@ def merge_events(into: dict[tuple[str, str], dict], events: list[dict], *, slate
 
 # --- Source 1: Action Network -------------------------------------------------
 
-def source_action_network() -> tuple[list[dict], dict]:
+def source_action_network(week: int | None = None, season: int | None = None) -> tuple[list[dict], dict]:
     books_payload = fetch_json("https://api.actionnetwork.com/web/v1/books")
     book_map = {
         int(b["id"]): str(b.get("display_name") or b.get("name") or f"Book {b['id']}")
         for b in (books_payload.get("books") if isinstance(books_payload, dict) else [])
         if b.get("id") is not None
     }
-    payload = fetch_json("https://api.actionnetwork.com/web/v1/scoreboard/nfl")
+    # Default scoreboard can stay on the prior week after MNF; pin to slate week.
+    qs = []
+    if week is not None:
+        qs.append(f"week={int(week)}")
+    if season is not None:
+        qs.append(f"season={int(season)}")
+    an_url = "https://api.actionnetwork.com/web/v1/scoreboard/nfl"
+    if qs:
+        an_url = an_url + "?" + "&".join(qs)
+    payload = fetch_json(an_url)
     events: list[dict] = []
     book_counts: list[int] = []
 
@@ -287,7 +296,7 @@ def source_action_network() -> tuple[list[dict], dict]:
         "books_avg": round(avg, 1),
         "books_min": min(book_counts) if book_counts else 0,
         "books_max": max(book_counts) if book_counts else 0,
-        "url": "https://api.actionnetwork.com/web/v1/scoreboard/nfl",
+        "url": an_url,
     }
     return events, meta
 
@@ -521,7 +530,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        an_events, an_meta = source_action_network()
+        slate_week = manifest["sources"][0].get("week") if manifest.get("sources") else None
+        slate_season = manifest["sources"][0].get("season") if manifest.get("sources") else None
+        an_events, an_meta = source_action_network(week=slate_week, season=slate_season)
         matched=merge_events(merged, an_events, slate_only=True)
         manifest["sources"].append({"name": "action_network", **an_meta, "events_in": len(an_events), "slate_matched":matched,"role": "supplement"})
     except Exception as exc:

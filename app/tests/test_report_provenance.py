@@ -36,4 +36,3 @@ def test_pregame_report_cannot_reference_future_model(tmp_path):
     row=db.one("SELECT grade,details_json FROM prediction_grades WHERE pick_id='historical'")
     assert row["grade"]=="EXCLUDED_LATE"
     assert json.loads(row["details_json"])["exclusion_reason"]=="EXCLUDED_INVALID_PROVENANCE"
-

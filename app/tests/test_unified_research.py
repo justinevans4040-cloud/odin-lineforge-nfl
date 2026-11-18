@@ -209,4 +209,3 @@ def test_95pct_week_guard_recognizes_consistent_out_of_time_gain():
     assert check["independent_week_groups"]==54
     assert check["lower_95pct_gain"]>0.0001
     assert check["credible_improvement"]
-

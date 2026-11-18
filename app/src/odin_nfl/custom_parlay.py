@@ -280,4 +280,3 @@ def quote_model_parlay(database_path: Path | str, game_ids: Sequence[str]) -> di
         "fair_american":fair_american(joint_win, joint_push),
         "dependence_method":"odin_game_prediction_product",
     }
-

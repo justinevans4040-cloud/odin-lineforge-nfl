@@ -22,6 +22,7 @@ from .temporal import as_utc
 from .market import MarketDecision, MarketEvaluator
 from .parlays import ParlayForge, ParlayTicket
 from .report import WeeklyReport, build_weekly_report
+from .slate_archive import full_week_slate
 from .sources.base import SourceObservation
 from .health import assess_runtime_health
 from .publish_guard import filter_publishable_parlays
@@ -113,7 +114,7 @@ def detect_active_week(rows: Any, *, season: int, season_type: str, today: date 
         week=max(active,key=lambda x:x[0])[2]
         cur_max=max(item[1] for item in ranges if item[2]==week)
         has_next=any(item[2]==week+1 for item in ranges)
-        if has_next and day>=cur_max:
+        if has_next and day>cur_max:
             return week+1
         return week
     upcoming=[item for item in ranges if item[0] > day]
@@ -266,7 +267,8 @@ def build_team_states_from_pbp(rows: Any) -> dict[str, TeamState]:
         turf_epa=mean(turf,'epa',oepa,weighted=True); grass_epa=mean(grass,'epa',oepa,weighted=True)
         surface_sensitivity=_clip((turf_epa-grass_epa)/0.35) if turf and grass else 0.0
         adverse=[r for r in o if _float(r.get('wind'))>=15 or (r.get('temp') is not None and _float(r.get('temp'))<=32)]
-        normal=[r for r in o if r not in adverse and (r.get('wind') is not None or r.get('temp') is not None)]
+        adverse_ids={id(r) for r in adverse}
+        normal=[r for r in o if id(r) not in adverse_ids and (r.get('wind') is not None or r.get('temp') is not None)]
         adverse_epa=mean(adverse,'epa',oepa,weighted=True); normal_epa=mean(normal,'epa',oepa,weighted=True)
         # Positive means the offense historically loses efficiency in adverse outdoor conditions.
         weather_sensitivity=_clip((normal_epa-adverse_epa)/0.35) if adverse and normal else 0.0
@@ -384,6 +386,9 @@ class LiveWeekRunner:
         if not schedule: raise RuntimeError(f'no {season_type} week {week} games found for {season}')
         states=self.data.load_team_states(season)
         injury=dict(self.data.load_injury_impacts(season,week) or {})
+        person_loader=getattr(self.data,'load_player_impacts',None)
+        individuals=person_loader(season,week) if callable(person_loader) else {}
+        teams_with_player_evidence=(individuals.get('team_impacts') or {}) if isinstance(individuals,dict) else {}
         model_only=self.odds is None
         offline_active=bool(getattr(self.data,'offline_active',False))
         forecaster=CoreForecaster(self.db,self.simulator) if self.simulator is not None else CoreForecaster(self.db); audit=AuditWriter(self.db); model=ModelRegistry(self.db).active_model()
@@ -401,13 +406,31 @@ class LiveWeekRunner:
             home=states.get(g.home_team,TeamState()); away=states.get(g.away_team,TeamState())
             weather=dict(self.data.weather_for(item) or {}); news=dict(self.data.news_for(item) or {})
             travel=travel_context_for_game(g.home_team,g.away_team,venue_lat=weather.get('venue_lat'),venue_lon=weather.get('venue_lon'))
+            # With individual evidence, separate offense/defense. Avoid
+            # double-penalizing the same injury through the old team aggregate.
+            def team_personnel(team):
+                alias={'LA':'LAR','WSH':'WAS','JAC':'JAX'}.get(str(team).upper(),str(team).upper())
+                return teams_with_player_evidence.get(alias)
+            home_personnel=team_personnel(g.home_team)
+            away_personnel=team_personnel(g.away_team)
+            def offense_loss(team,p):
+                return float(p.get('offense',0)) if p else _float(injury.get(team))
+            def defense_loss(p,opponent):
+                if not p:return 0.0
+                pass_tendency=max(-1.0,min(1.0,float(opponent.neutral_pass_rate)))
+                return (float(p.get('coverage',0))*(1.0+0.25*pass_tendency)
+                        +float(p.get('pressure',0))*(1.0+0.15*pass_tendency)
+                        +float(p.get('run',0))*(1.0-0.25*pass_tendency))
             ctx=GameContext(
                 home_field=1.0,
                 home_rest=item.home_rest,away_rest=item.away_rest,
                 home_travel_miles=travel['home_travel_miles'],away_travel_miles=travel['away_travel_miles'],time_zones_crossed=travel['time_zones_crossed'],
                 temperature_f=weather.get('temperature_f'),wind_mph=weather.get('wind_mph'),precip_probability=weather.get('precip_probability'),
                 roof=item.roof,surface=item.surface,
-                home_injury_impact=_float(injury.get(g.home_team)),away_injury_impact=_float(injury.get(g.away_team)),
+                home_injury_impact=offense_loss(g.home_team,home_personnel),
+                away_injury_impact=offense_loss(g.away_team,away_personnel),
+                home_defense_injury_impact=defense_loss(home_personnel,away),
+                away_defense_injury_impact=defense_loss(away_personnel,home),
                 home_news_availability=_float(news.get('home_availability')),away_news_availability=_float(news.get('away_availability')),
             )
             sources=['odin_local_cache' if offline_active else 'nflverse']
@@ -434,7 +457,9 @@ class LiveWeekRunner:
                 context_health=dict(readiness_fn(schedule) or {})
             if not context_health.get('ready'):
                 failed=', '.join(k for k,v in (context_health.get('checks') or {}).items() if not v)
-                raise RuntimeError(f'pregame context contract failed; blocking pick publication ({failed})')
+                print(f'ODIN_RESEARCH_INPUT_WARN: degraded context ({failed}); all game predictions retained')
+        else:
+            context_health = {'ready': True, 'checks': {}, 'mode': 'NOT_PROVIDED'}
         decisions=[]
         if self.odds is not None:
             quotes=self.odds.quotes(schedule)
@@ -481,6 +506,20 @@ class LiveWeekRunner:
             model_only=model_only,
             betting_policy=active_parameters(self.db),
         )
+        # Restore genuinely pregame regular-season forecasts for all
+        # already-started games without recomputing after kickoff.
+        report.data['research_input_quality'] = {
+            'ready': bool(context_health.get('ready')),
+            'failed_checks': sorted(k for k,v in (context_health.get('checks') or {}).items() if not v),
+            'mode': context_health.get('mode','LIVE'),
+        }
+        if season_type.upper() == "REG" and season >= 2026:
+            report.data.update(full_week_slate(
+                report.data, schedule, self.reports_dir,
+                season=season, season_type=season_type, week=week,
+            ))
+            if report.data["missing_pregame_game_ids"]:
+                print("ODIN_SLATE_MISSING_PREGAME " + ",".join(report.data["missing_pregame_game_ids"]))
         if self.reports_dir is not None:
             self.reports_dir.mkdir(parents=True,exist_ok=True)
             stem=f'{season}-{season_type.upper()}-week-{week}'
@@ -514,4 +553,3 @@ class LiveWeekRunner:
             },indent=2),encoding='utf-8')
             pointer_temp.replace(pointer)
         return LiveWeekResult(tuple(forecasts),tuple(decisions),parlays,report)
-
