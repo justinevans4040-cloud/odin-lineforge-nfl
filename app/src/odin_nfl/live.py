@@ -17,7 +17,7 @@ from .db import Database
 from .domain import Game, MarketQuote, canonical_json
 from .feature_builder import GameContext, PregameFeatureBuilder, TeamState
 from .learning import ModelRegistry
-from .betting_optimizer import active_parameters
+from .betting_optimizer import active_parameters, market_readiness, sample_gate_blocks
 from .temporal import as_utc
 from .market import MarketDecision, MarketEvaluator
 from .parlays import ParlayForge, ParlayTicket
@@ -465,7 +465,11 @@ class LiveWeekRunner:
             quotes=self.odds.quotes(schedule)
             by_game=defaultdict(list)
             for q in quotes: by_game[q.game_id].append(q)
-            evaluator=MarketEvaluator(self.db)
+            status_fn=getattr(self.data,'verification_status',None)
+            verification=status_fn() if callable(status_fn) else None
+            evaluator=MarketEvaluator(self.db,verification=verification)
+            if evaluator.disagreement():
+                print('ODIN_MARKET_GUARD '+json.dumps(evaluator.disagreement(),sort_keys=True))
             for g,f in forecasts:
                 ds=evaluator.evaluate(f,by_game.get(g.game_id,[])) if by_game.get(g.game_id) else []
                 decisions.extend(ds)
@@ -482,6 +486,12 @@ class LiveWeekRunner:
                 except ValueError: pass
             # Publish only positive model-EV tickets; do not alter their probability or payout.
             parlays = filter_publishable_parlays(parlays)
+            # Parlay categories without validated calibration stay model-only
+            # until they meet the prospective sample minimums.
+            readiness = market_readiness(self.db)
+            withheld = {n: 'uncalibrated_parlay_sample_minimum_not_met'
+                        for n in parlays if sample_gate_blocks(readiness, f'parlay_{n}')}
+            parlays = {n: t for n, t in parlays.items() if n not in withheld}
             if parlays: persist_parlays(self.db,week,parlays,audit)
         odds_snapshot_at = None
         if self.odds is not None and hasattr(self.odds, 'path'):
@@ -552,4 +562,15 @@ class LiveWeekRunner:
                 'report_txt':str(txt_path.resolve()),
             },indent=2),encoding='utf-8')
             pointer_temp.replace(pointer)
+        if not model_only and report.data.get('straight_picks'):
+            # Paper stake recommendations (fractional Kelly) for ACTIONABLE picks.
+            # These are NOT placed bets; real bets are recorded only by operator.
+            try:
+                from .bet_ledger import record_recommendations
+                ledger=record_recommendations(self.db,{**report.data,'generated_at':report.data.get('generated_at_utc')},season=season,week=week)
+                print('ODIN_BET_LEDGER '+json.dumps(ledger,sort_keys=True))
+            except FileNotFoundError as exc:
+                print(f'ODIN_BET_LEDGER_SKIP: {exc}')
+            except Exception as exc:
+                print(f'ODIN_BET_LEDGER_WARN: {type(exc).__name__}: {exc}')
         return LiveWeekResult(tuple(forecasts),tuple(decisions),parlays,report)

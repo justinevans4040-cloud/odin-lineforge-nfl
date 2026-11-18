@@ -181,3 +181,46 @@ CREATE TABLE IF NOT EXISTS betting_policy_versions(
     parameters_json TEXT NOT NULL,
     metrics_json TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS bet_ledger(
+    entry_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK(kind IN ('RECOMMENDED','PLACED')),
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT,
+    times_recommended INTEGER NOT NULL DEFAULT 1,
+    season INTEGER,
+    week INTEGER,
+    game_id TEXT NOT NULL,
+    kickoff_at TEXT,
+    market_type TEXT NOT NULL,
+    selection TEXT NOT NULL,
+    line REAL,
+    sportsbook TEXT,
+    price_american INTEGER NOT NULL,
+    fair_probability REAL,
+    push_probability REAL,
+    market_probability REAL,
+    edge REAL,
+    ev REAL,
+    tier TEXT,
+    full_kelly REAL,
+    kelly_fraction REAL,
+    stake REAL NOT NULL,
+    bankroll_at_entry REAL,
+    unit_size REAL,
+    decision_id TEXT,
+    report_generated_at TEXT,
+    close_price_american INTEGER,
+    close_line REAL,
+    close_observed_at TEXT,
+    close_market_probability REAL,
+    clv_price REAL,
+    clv_line REAL,
+    result TEXT,
+    profit REAL,
+    settled_at TEXT,
+    notes TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS bet_ledger_one_recommendation
+    ON bet_ledger(season, week, game_id, market_type, selection) WHERE kind='RECOMMENDED';
+

@@ -108,6 +108,17 @@ def select_lock_picks(
                 continue
         except (TypeError, ValueError, KeyError):
             continue
+        if odin_ticket.get("calibration_status") != "VALIDATED":
+            # Uncalibrated parlay probability: below sample minimums, so it is
+            # shown as model-only watchlist, never as a lock.
+            answer[f"parlay_{legs_needed}_watchlist"] = {
+                "legs": picks[:legs_needed],
+                "odin_probability": joint,
+                "odin_odds": price,
+                "calibration_status": odin_ticket.get("calibration_status", "UNVALIDATED"),
+                "reason": "uncalibrated_parlay_sample_minimum_not_met",
+            }
+            continue
         answer[f"parlay_{legs_needed}"] = {
             "legs": picks[:legs_needed],
             "odin_probability": joint,

@@ -219,9 +219,18 @@ def source_action_network(week: int | None = None, season: int | None = None) ->
         qs.append(f"week={int(week)}")
     if season is not None:
         qs.append(f"season={int(season)}")
-    an_url = "https://api.actionnetwork.com/web/v1/scoreboard/nfl"
+    # Action Network retired /web/v1/scoreboard (HTTP 404 since 2026-11);
+    # /web/v2/scoreboard carries per-book markets. v1 remains a fallback.
+    an_url = "https://api.actionnetwork.com/web/v2/scoreboard/nfl"
     if qs:
         an_url = an_url + "?" + "&".join(qs)
+    try:
+        payload = fetch_json(an_url)
+    except urllib.error.HTTPError:
+        payload = None
+    if isinstance(payload, dict) and any(isinstance(g.get("markets"), dict) for g in payload.get("games") or []):
+        return _action_network_v2_events(payload, book_map, an_url)
+    an_url = an_url.replace("/web/v2/", "/web/v1/")
     payload = fetch_json(an_url)
     events: list[dict] = []
     book_counts: list[int] = []
@@ -301,9 +310,85 @@ def source_action_network(week: int | None = None, season: int | None = None) ->
     return events, meta
 
 
+def _action_network_v2_events(payload: dict, book_map: dict[int, str], an_url: str) -> tuple[list[dict], dict]:
+    events: list[dict] = []
+    book_counts: list[int] = []
+    for game in payload.get("games") or []:
+        teams = {t.get("id"): t for t in game.get("teams") or []}
+        home_id, away_id = game.get("home_team_id"), game.get("away_team_id")
+        home = canon(str((teams.get(home_id) or {}).get("abbr") or ""))
+        away = canon(str((teams.get(away_id) or {}).get("abbr") or ""))
+        if not home or not away:
+            continue
+        bookmakers: list[dict] = []
+        for bid_raw, book_markets in sorted((game.get("markets") or {}).items(), key=lambda kv: str(kv[0])):
+            try:
+                bid = int(bid_raw)
+            except (TypeError, ValueError):
+                continue
+            event_markets = (book_markets or {}).get("event") or {}
+            stamps: list[str] = []
+
+            def pregame(rows):
+                out = []
+                for row in rows or []:
+                    if row.get("is_live") or str(row.get("line_status") or "normal") not in ("normal", ""):
+                        continue
+                    if row.get("odds") is None:
+                        continue
+                    stamp = str(row.get("updated_at") or row.get("inserted") or "")
+                    if stamp:
+                        stamps.append(stamp)
+                    out.append(row)
+                return out
+
+            ml = pregame(event_markets.get("moneyline"))
+            sp = pregame(event_markets.get("spread"))
+            tot = pregame(event_markets.get("total"))
+            markets: list[dict] = []
+            by_side = {str(row.get("side")): row for row in ml}
+            if "home" in by_side and "away" in by_side:
+                markets.append({"key": "h2h", "outcomes": [
+                    {"name": home, "price": int(by_side["home"]["odds"])},
+                    {"name": away, "price": int(by_side["away"]["odds"])}]})
+            by_side = {str(row.get("side")): row for row in sp}
+            if "home" in by_side and "away" in by_side and by_side["home"].get("value") is not None and by_side["away"].get("value") is not None:
+                markets.append({"key": "spreads", "outcomes": [
+                    {"name": home, "price": int(by_side["home"]["odds"]), "point": float(by_side["home"]["value"])},
+                    {"name": away, "price": int(by_side["away"]["odds"]), "point": float(by_side["away"]["value"])}]})
+            by_side = {str(row.get("side")): row for row in tot}
+            if "over" in by_side and "under" in by_side and by_side["over"].get("value") is not None:
+                markets.append({"key": "totals", "outcomes": [
+                    {"name": "Over", "price": int(by_side["over"]["odds"]), "point": float(by_side["over"]["value"])},
+                    {"name": "Under", "price": int(by_side["under"]["odds"]), "point": float(by_side["under"]["value"])}]})
+            name = book_map.get(bid, f"Book {bid}")
+            bm = make_bookmaker(book_slug(name), name, markets, source="an", last_update=max(stamps) if stamps else None)
+            if bm:
+                bookmakers.append(bm)
+        if bookmakers:
+            book_counts.append(len(bookmakers))
+            events.append({
+                "id": f"actionnetwork-{game.get('id')}",
+                "commence_time": game.get("start_time") or datetime.now(timezone.utc).isoformat(),
+                "away_team": away,
+                "home_team": home,
+                "bookmakers": bookmakers,
+            })
+    avg = sum(book_counts) / len(book_counts) if book_counts else 0
+    return events, {
+        "status": "OK",
+        "api": "v2",
+        "games": len(events),
+        "books_avg": round(avg, 1),
+        "books_min": min(book_counts) if book_counts else 0,
+        "books_max": max(book_counts) if book_counts else 0,
+        "url": an_url,
+    }
+
+
 # --- Source 2: ESPN (subprocess existing script) --------------------------------
 
-def source_espn(app_dir: Path) -> tuple[list[dict], dict]:
+def source_espn(app_dir: Path, week: int | None = None, season: int | None = None) -> tuple[list[dict], dict]:
     script = app_dir / "scripts" / "legacy" / "fetch-espn-odds.py"
     if not script.is_file():
         script = app_dir / "scripts" / "fetch-espn-odds.py"
@@ -311,8 +396,13 @@ def source_espn(app_dir: Path) -> tuple[list[dict], dict]:
         return [], {"status": "SKIP", "reason": "fetch-espn-odds.py missing"}
 
     tmp = app_dir.parent / "data" / ".espn-fetch-tmp.json"
+    # Pin ESPN to the official slate week: its default scoreboard can still
+    # show the previous week (0 slate matches on 2026-11-17).
+    args = [sys.executable, str(script), str(tmp)]
+    if week is not None and season is not None:
+        args += [str(int(week)), str(int(season))]
     proc = subprocess.run(
-        [sys.executable, str(script), str(tmp)],
+        args,
         capture_output=True,
         text=True,
         timeout=180,
@@ -529,9 +619,9 @@ def main(argv: list[str] | None = None) -> int:
         manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         return 1
 
+    slate_week = manifest["sources"][0].get("week") if manifest.get("sources") else None
+    slate_season = manifest["sources"][0].get("season") if manifest.get("sources") else None
     try:
-        slate_week = manifest["sources"][0].get("week") if manifest.get("sources") else None
-        slate_season = manifest["sources"][0].get("season") if manifest.get("sources") else None
         an_events, an_meta = source_action_network(week=slate_week, season=slate_season)
         matched=merge_events(merged, an_events, slate_only=True)
         manifest["sources"].append({"name": "action_network", **an_meta, "events_in": len(an_events), "slate_matched":matched,"role": "supplement"})
@@ -539,7 +629,7 @@ def main(argv: list[str] | None = None) -> int:
         manifest["sources"].append({"name": "action_network", "status": "FAIL", "error": f"{type(exc).__name__}: {exc}", "role": "slate"})
 
     supplement_fns = [
-        ("espn", lambda: source_espn(app_dir)),
+        ("espn", lambda: source_espn(app_dir, slate_week, slate_season)),
         ("odds_gap", lambda: source_odds_gap()),
     ]
 

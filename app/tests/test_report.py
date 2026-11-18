@@ -58,7 +58,11 @@ def test_report_embeds_three_lock_selections_from_same_odin_math():
     when=(datetime.now(timezone.utc)+timedelta(days=3)).isoformat().replace("+00:00","Z")
     games=[Game(f'g{i}',5,2026,when,f'H{i}',f'A{i}') for i in range(1,5)]
     forecasts=[(g,fc(i,p=.7-(i-1)*.02)) for i,g in enumerate(games,1)]
-    report=build_weekly_report(5,forecasts,[],{})
+    unvalidated=build_weekly_report(5,forecasts,[],{}).data["lock_picks"]
+    assert unvalidated["parlay_2"] is None and unvalidated["parlay_3"] is None
+    assert unvalidated["parlay_2_watchlist"]["calibration_status"]=="UNVALIDATED"
+    policy={"parlay_2":{"logit_slope":1.0},"parlay_3":{"logit_slope":1.0}}
+    report=build_weekly_report(5,forecasts,[],{},betting_policy=policy)
     locks=report.data["lock_picks"]
     assert locks["single"]["selection"]==report.data["model_picks"][0]["selection"]
     assert locks["single"]["odin_probability"]==report.data["model_picks"][0]["win_probability"]

@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 from odin_nfl.live_providers import TEAM_ABBR_TO_NAME, _news_score
-from odin_nfl.sources.news import GdeltNewsClient, _availability_tags
+from odin_nfl.sources.news import GdeltNewsClient, EspnTeamNewsClient, _availability_tags
 from odin_nfl.sources.ollama_client import DEFAULT_MODEL, ollama_generate_json
 
 SKIP_OLLAMA = os.environ.get('ODIN_SMART_INPUTS_SKIP_OLLAMA', '') in ('1', 'true', 'yes')
@@ -236,6 +236,23 @@ def main(argv: list[str] | None = None) -> int:
             except Exception as exc:
                 gdelt[abbr]={'articles': []}
                 source_errors.append(f'gdelt:{abbr}:{type(exc).__name__}:{exc}')
+    # Fallback: per-team ESPN news (with one retry) for teams GDELT missed.
+    unverified_teams=[]
+    team_news=EspnTeamNewsClient(name_to_abbr={v.lower():k for k,v in TEAM_ABBR_TO_NAME.items()})
+    for abbr in teams:
+        if abbr in gdelt and (gdelt[abbr].get('articles') or not any(e.startswith(f'gdelt:{abbr}:') for e in source_errors)):
+            continue
+        fetched=None
+        for attempt in range(2):
+            try:
+                fetched=team_news.search_team(abbr,timespan='3d',max_records=50).payload
+                break
+            except Exception as exc:
+                source_errors.append(f'espn_team:{abbr}#{attempt+1}:{type(exc).__name__}:{exc}')
+        if fetched is None:
+            unverified_teams.append(abbr)
+        else:
+            gdelt[abbr]={'articles':list(fetched.get('articles') or [])}
 
     for event in events:
         away = _canon_abbr(event.get('away_team'))
@@ -331,7 +348,7 @@ def main(argv: list[str] | None = None) -> int:
         'ollama_error': ollama_error,
         'ollama_games_parsed': len(ollama_games),
         'ollama_authority': 'audit_only_no_numeric_weight',
-        'news_sources': {'espn_ok':espn_ok,'gdelt_teams_ok':gdelt_ok,'errors':source_errors[:20]},
+        'news_sources': {'espn_ok':espn_ok,'gdelt_teams_ok':gdelt_ok,'errors':source_errors[:40],'unverified_teams':sorted(unverified_teams)},
         'team_attribution':'exact_full_name_or_espn_category',
         'evidence_games': evidence_games,
         'games': games_out,

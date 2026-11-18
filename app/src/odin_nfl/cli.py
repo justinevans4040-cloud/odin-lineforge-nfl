@@ -11,11 +11,11 @@ from .workflow import run_demo_week, build_report_from_db
 from .learning import AdaptiveFactorTrainer, CandidateTrainer, ModelRegistry
 from .sources.registry import FREE_SOURCE_REGISTRY
 from .live import LiveWeekRunner, SourceArchive, detect_active_week
-from .live_providers import NflverseLiveDataProvider, OddsApiLiveProvider, JsonOddsSnapshotProvider
+from .live_providers import NflverseLiveDataProvider, OddsApiLiveProvider, JsonOddsSnapshotProvider, TEAM_ABBR_TO_NAME
 from .sources.nflverse import NflverseLoader
 from .sources.odds_api import OddsApiClient
 from .sources.weather import NwsWeatherClient, OpenMeteoWeatherClient
-from .sources.news import GdeltNewsClient
+from .sources.news import GdeltNewsClient, EspnTeamNewsClient, ResilientNewsClient
 from .sources.geocode import NominatimVenueGeocoder
 from .sources.official_injuries import NflOfficialInjuryClient
 from .distributed import DistributedSimulator, serve_worker
@@ -55,7 +55,11 @@ def _build_live_runner(settings: Settings, db: Database, *, odds_json: Path | No
         archive=archive,
         geocoder=NominatimVenueGeocoder(settings.data_dir/'venue-cache.json'),
         weather_clients=(NwsWeatherClient(),OpenMeteoWeatherClient()),
-        news_client=GdeltNewsClient(),
+        # GDELT frequently times out; retry, then fall back to ESPN team news.
+        news_client=ResilientNewsClient([
+            GdeltNewsClient(),
+            EspnTeamNewsClient(name_to_abbr={v.lower():k for k,v in TEAM_ABBR_TO_NAME.items()}),
+        ]),
         history_seasons=3,
         schedule_rows=schedule_rows,
         cache_dir=settings.data_dir/'offline-cache',
@@ -86,6 +90,12 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser('models')
     sub.add_parser('learning-memory')
     sub.add_parser('grade-and-learn-bets')
+    sub.add_parser('bet-ledger')
+    record_bet=sub.add_parser('record-bet',help='record a REAL placed bet (operator only; never automatic)')
+    record_bet.add_argument('--game-id',required=True); record_bet.add_argument('--market',required=True,choices=['h2h','spreads','totals'])
+    record_bet.add_argument('--selection',required=True); record_bet.add_argument('--price',required=True,type=int)
+    record_bet.add_argument('--stake',required=True,type=float); record_bet.add_argument('--book',required=True)
+    record_bet.add_argument('--line',type=float); record_bet.add_argument('--notes',default='')
     sub.add_parser('status')
     train=sub.add_parser('train'); train.add_argument('--min-samples',type=int,default=200); train.add_argument('--min-mae-improvement',type=float,default=0.10)
     structural=sub.add_parser('train-structural'); structural.add_argument('--min-samples',type=int,default=200); structural.add_argument('--min-mae-improvement',type=float,default=0.10); structural.add_argument('--min-total-mae-improvement',type=float,default=0.10)
@@ -169,6 +179,18 @@ def main(argv: list[str] | None = None) -> int:
             print(f'BACKFILL FAILED: {exc}'); return 1
         print(f'FORECASTS={result.forecasts_created} SETTLED={result.games_settled} SKIPPED={result.games_skipped} FAILED={result.games_failed}')
         return 0 if result.games_failed==0 else 1
+    if args.command=='bet-ledger':
+        db.migrate()
+        from .bet_ledger import run_learning_step
+        print(json.dumps(run_learning_step(db,settings.data_dir/'reports'),indent=2,default=str))
+        return 0
+    if args.command=='record-bet':
+        db.migrate()
+        from .bet_ledger import record_placed_bet
+        entry=record_placed_bet(db,game_id=args.game_id,market_type=args.market,selection=args.selection,
+                                price_american=args.price,stake=args.stake,sportsbook=args.book,line=args.line,notes=args.notes)
+        print(json.dumps({'recorded':entry,'kind':'PLACED'}))
+        return 0
     if args.command=='grade-and-learn-bets':
         db.migrate()
         coverage = verify_completed_game_coverage(db, settings.data_dir.parent/'final-scores-live.json')
@@ -212,6 +234,12 @@ def main(argv: list[str] | None = None) -> int:
         total_wins=sum(int(x['wins']) for x in by_category)
         total_losses=sum(int(x['losses']) for x in by_category)
         sample=total_wins+total_losses
+        try:
+            from .bet_ledger import run_learning_step
+            bet_ledger_summary=run_learning_step(db,settings.data_dir/'reports')
+        except Exception as exc:
+            print(f'BET_LEDGER_WARN: {type(exc).__name__}: {exc}')
+            bet_ledger_summary=None
         dashboard_evidence={
             'generated_at_utc':datetime.now(timezone.utc).isoformat().replace('+00:00','Z'),
             'kind':'ODIN_PREGAME_SCORECARD_V2',
@@ -233,7 +261,11 @@ def main(argv: list[str] | None = None) -> int:
             'historic_archive':{'recorded_count':full_record['recorded_count'],
                 'overall_mixed_win_percentage':full_record['overall_win_percentage'],
                 'chronology_audit':full_record['chronology_audit']},
-            'no_verified_placed_bets':True,
+            'no_verified_placed_bets':bet_ledger_summary is None or not bet_ledger_summary.get('placed',{}).get('entries'),
+            'bet_ledger':None if bet_ledger_summary is None else {
+                k:{x:y for x,y in v.items() if x!='open'} if isinstance(v,dict) else v
+                for k,v in bet_ledger_summary.items() if k in ('current_bankroll','placed','recommended')
+            },
             'total_pushes':core_record['total_pushes'],
             'total_pending':core_record['total_pending'],
             'categories':clean_record['categories'],

@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from .db import Database
-from .temporal import is_pregame_forecast
+from .temporal import is_pregame_forecast, as_utc
+from .sim_probability import from_margin_total, variance_multiplier
 from .domain import canonical_json, sha256_json
 from .models import (
     AdaptiveFootballModel,
@@ -160,7 +161,7 @@ class CandidateTrainer:
             SELECT DISTINCT g.commence_time,g.game_id,fs.values_json,
                    cf.expected_margin,cf.expected_total,cf.home_win_probability,
                    s.actual_home,s.actual_away,
-                   g.season AS game_season,cf.created_at AS forecast_created_at,fs.observed_at AS feature_observed_at
+                   g.season AS game_season,g.week AS game_week,cf.created_at AS forecast_created_at,fs.observed_at AS feature_observed_at
             FROM core_forecasts cf
             JOIN games g ON g.game_id=cf.game_id
             LEFT JOIN game_metadata gm ON gm.game_id=g.game_id
@@ -179,6 +180,7 @@ class CandidateTrainer:
                 str(r['commence_time']),str(r['game_id']),{str(k):float(v) for k,v in json.loads(r['values_json']).items()},
                 float(r['expected_margin']),float(r['expected_total']),float(r['home_win_probability']),
                 actual_home-actual_away,actual_home+actual_away,target_win,
+                int(r['game_season']),int(r['game_week'] or 0),
             ))
         return out
 
@@ -363,6 +365,24 @@ class AdaptiveFactorTrainer(CandidateTrainer):
     """Learns interpretable, bounded corrections while keeping CORE .3 intact."""
 
     _alphas=(0.0,.05,.10,.20,.35,.50,.75,1.0)
+    # Optional clamp on standardized signals (training and serving). Disabled:
+    # the 2026 weeks 1-10 out-of-sample replay showed clipping at 3/4/5 sigma
+    # raised Brier (0.21910 unclipped vs 0.21996/0.21936/0.21928), so the
+    # clamp stays available in the model but is not applied by the trainer.
+    SIGNAL_CLIP=None
+    # A factor needs this many non-zero, provably-pregame samples before a
+    # correction may be learned for it.
+    MIN_FACTOR_SUPPORT=200
+    # Lookahead audit: historical-replay weather comes from the nflverse
+    # schedule's game-day temp/wind (observed conditions, not a pregame
+    # forecast), so it is not provably pregame. These signals are neutralized
+    # for replay seasons and learned only from live 2026+ pregame snapshots.
+    NOT_PROVABLY_PREGAME_HISTORICAL={
+        'margin':('weather_interaction',),
+        'total':('weather_scoring',),
+    }
+    LIVE_SEASON=2026
+    _last_excluded={}
 
     @staticmethod
     def _fit_linear_weighted(x,y,sample_weights,*,iterations,learning_rate,l2):
@@ -383,19 +403,57 @@ class AdaptiveFactorTrainer(CandidateTrainer):
                 weights[index]-=learning_rate*((gw[index]/weight_sum)+l2*weights[index])
         return intercept,weights
 
+    @classmethod
+    def _row_signals(cls, row, signal_fn, dimension):
+        signals=dict(signal_fn(row[2]))
+        season=int(row[9]) if len(row)>9 else int(str(row[0])[:4])
+        if dimension and season<cls.LIVE_SEASON:
+            for name in cls.NOT_PROVABLY_PREGAME_HISTORICAL.get(dimension,()):
+                signals.pop(name,None)
+        return signals
+
     @staticmethod
-    def _factor_bundle(rows, signal_fn, target_index, prediction_name, *, iterations, learning_rate, l2):
+    def _factor_bundle(rows, signal_fn, target_index, prediction_name, *, iterations, learning_rate, l2,
+                       dimension=None, robust=False):
         model=BaselineFootballModel()
-        names=sorted(signal_fn(rows[0][2]))
-        means={name:statistics.fmean(signal_fn(row[2])[name] for row in rows) for name in names}
-        scales={
-            name:max(statistics.pstdev(signal_fn(row[2])[name] for row in rows),1e-9)
-            for name in names
-        }
-        def vector(features):
-            signals=signal_fn(features)
-            return [(signals[name]-means[name])/scales[name] for name in names]
-        x=[vector(row[2]) for row in rows]
+        cls=AdaptiveFactorTrainer
+        all_names=sorted(signal_fn(rows[0][2]))
+        if robust:
+            row_signals=[cls._row_signals(row,signal_fn,dimension) for row in rows]
+            names=[]
+            excluded={}
+            # Support floor scales down only for tiny (test/bootstrap) datasets.
+            min_support=min(cls.MIN_FACTOR_SUPPORT,max(10,math.ceil(.25*len(rows))))
+            for name in all_names:
+                values=[sig[name] for sig in row_signals if name in sig]
+                support=sum(abs(v)>1e-9 for v in values)
+                if support<min_support or len(values)<2:
+                    excluded[name]=support
+                    continue
+                names.append(name)
+            means={name:statistics.fmean(sig[name] for sig in row_signals if name in sig) for name in names}
+            scales={
+                name:max(statistics.pstdev([sig[name] for sig in row_signals if name in sig]),1e-9)
+                for name in names
+            }
+            clip=cls.SIGNAL_CLIP if cls.SIGNAL_CLIP is not None else float('inf')
+            def zvec(signals):
+                return [max(-clip,min(clip,(signals.get(name,means[name])-means[name])/scales[name])) for name in names]
+            def vector(features):
+                return zvec(signal_fn(features))
+            x=[zvec(sig) for sig in row_signals]
+            cls._last_excluded={**cls._last_excluded,str(dimension):excluded}
+        else:
+            names=all_names
+            means={name:statistics.fmean(signal_fn(row[2])[name] for row in rows) for name in names}
+            scales={
+                name:max(statistics.pstdev(signal_fn(row[2])[name] for row in rows),1e-9)
+                for name in names
+            }
+            def vector(features):
+                signals=signal_fn(features)
+                return [(signals[name]-means[name])/scales[name] for name in names]
+            x=[vector(row[2]) for row in rows]
         targets=[
             row[target_index]-float(getattr(model.predict(row[2]),prediction_name))
             for row in rows
@@ -443,6 +501,68 @@ class AdaptiveFactorTrainer(CandidateTrainer):
             )
         })
 
+    def _prospective_head_to_head(self, rows, incumbent, margin_alpha, total_alpha, *, iterations, learning_rate, l2):
+        created=as_utc(str(incumbent['created_at']))
+        window=[
+            row for row in rows
+            if len(row)>10 and int(row[9])>=self.LIVE_SEASON and as_utc(str(row[0]),kickoff=True)>created
+        ]
+        weeks={(int(row[9]),int(row[10])) for row in window}
+        if len(window)<24 or len(weeks)<2:
+            return {'passed':False,'reason':'insufficient_settled_post_incumbent_games','games':len(window),'weeks':len(weeks)}
+        start=min(as_utc(str(row[0]),kickoff=True) for row in window)
+        train=[row for row in rows if as_utc(str(row[0]),kickoff=True)<start]
+        if len(train)<self.min_samples:
+            return {'passed':False,'reason':'insufficient_pre_window_training_rows','train_rows':len(train)}
+        mn,_,_,mi,mc,mvec=self._factor_bundle(
+            train,margin_factor_signals,6,'expected_margin',iterations=iterations,learning_rate=learning_rate,l2=l2,
+            dimension='margin',robust=True,
+        )
+        tn,_,_,ti,tc,tvec=self._factor_bundle(
+            train,total_factor_signals,7,'expected_total',iterations=iterations,learning_rate=learning_rate,l2=l2,
+            dimension='total',robust=True,
+        )
+        champion=AdaptiveFootballModel(learning_version=str(incumbent['version']),**json.loads(incumbent['artifact_json']))
+        base_model=BaselineFootballModel()
+        briers=[];margins=[];totals=[];by_week={}
+        champion_wins=challenger_wins=graded=0
+        for row in window:
+            base=base_model.predict(row[2])
+            c_margin=base.expected_margin+margin_alpha*(mi+sum(mc[n]*v for n,v in zip(mn,mvec(row[2]))))
+            c_total=min(80.0,max(20.0,base.expected_total+total_alpha*(ti+sum(tc[n]*v for n,v in zip(tn,tvec(row[2]))))))
+            champ=champion.predict(row[2])
+            vm=variance_multiplier(row[2])
+            a=from_margin_total(champ.expected_margin,champ.expected_total,vm)
+            b=from_margin_total(c_margin,c_total,vm)
+            win=row[8]
+            bg=(a-win)**2-(b-win)**2
+            briers.append(bg)
+            margins.append(abs(champ.expected_margin-row[6])-abs(c_margin-row[6]))
+            totals.append(abs(champ.expected_total-row[7])-abs(c_total-row[7]))
+            if win!=0.5:
+                graded+=1
+                champion_wins+=int((a>=0.5)==(win==1.0))
+                challenger_wins+=int((b>=0.5)==(win==1.0))
+            by_week.setdefault(f'{int(row[9])}-{int(row[10]):02d}',[]).append(bg)
+        positive=sum(statistics.fmean(v)>0 for v in by_week.values())
+        out={
+            'protocol':'odin-adaptive-prospective-h2h-v1',
+            'games':len(window),'weeks':sorted(by_week),'train_rows':len(train),
+            'window_start':start.isoformat(),
+            'incumbent_version':str(incumbent['version']),
+            'brier_gain':statistics.fmean(briers),
+            'margin_mae_gain':statistics.fmean(margins),
+            'total_mae_gain':statistics.fmean(totals),
+            'positive_weeks':positive,
+            'winner_games':graded,'champion_wins':champion_wins,'challenger_wins':challenger_wins,
+        }
+        out['passed']=bool(
+            positive>=math.ceil(0.6*len(by_week)) and graded>=24 and challenger_wins>=champion_wins
+            and out['brier_gain']>=0.0015
+            and out['margin_mae_gain']>=-0.10 and out['total_mae_gain']>=-0.10
+        )
+        return out
+
     def train_and_activate(
         self,
         *,
@@ -455,7 +575,7 @@ class AdaptiveFactorTrainer(CandidateTrainer):
         if len(rows)<self.min_samples:
             raise RuntimeError(f'need at least {self.min_samples} settled forecasts; found {len(rows)}')
         fingerprint=sha256_json({
-            'learner':'adaptive-factor-v3-kickoff-safe-recency-half-life-6y',
+            'learner':'adaptive-factor-v4-simprob-support200-pregame-weather-mask-h2h',
             'rows':[[row[0],row[1],row[6],row[7],row[8]] for row in rows],
         })
         for existing in self.database.all(
@@ -494,10 +614,12 @@ class AdaptiveFactorTrainer(CandidateTrainer):
             mn,mm,ms,mi,mc,mvec=self._factor_bundle(
                 train_rows,margin_factor_signals,6,'expected_margin',
                 iterations=fold_iterations,learning_rate=learning_rate,l2=l2,
+                dimension='margin',robust=True,
             )
             tn,tm,ts,ti,tc,tvec=self._factor_bundle(
                 train_rows,total_factor_signals,7,'expected_total',
                 iterations=fold_iterations,learning_rate=learning_rate,l2=l2,
+                dimension='total',robust=True,
             )
             for row in validation:
                 base=model.predict(row[2])
@@ -505,8 +627,10 @@ class AdaptiveFactorTrainer(CandidateTrainer):
                 total_correction=ti+sum(tc[name]*value for name,value in zip(tn,tvec(row[2])))
                 for alpha in self._alphas:
                     predicted_margin=base.expected_margin+alpha*margin_correction
-                    predicted_total=base.expected_total+alpha*total_correction
-                    predicted_win=1.0/(1.0+math.exp(-predicted_margin/6.5))
+                    predicted_total=min(80.0,max(20.0,base.expected_total+alpha*total_correction))
+                    # Score the same probability path the live engine publishes:
+                    # P(win)+0.5*P(tie) under the calibrated Poisson-Gamma v2 simulator.
+                    predicted_win=from_margin_total(predicted_margin,predicted_total,variance_multiplier(row[2]))
                     margin_errors[alpha].append(abs(predicted_margin-row[6]))
                     total_errors[alpha].append(abs(predicted_total-row[7]))
                     brier_errors[alpha].append((predicted_win-row[8])**2)
@@ -537,23 +661,46 @@ class AdaptiveFactorTrainer(CandidateTrainer):
             adaptive_brier<=baseline_brier+max_brier_degradation and
             (adaptive_margin<baseline_margin-1e-6 or adaptive_total<baseline_total-1e-6)
         )
+        walkforward_passed=bool(activated)
         incumbent=self.database.one(
-            "SELECT version,created_at FROM model_versions "
+            "SELECT version,created_at,artifact_json FROM model_versions "
             "WHERE model_type='adaptive_factor' AND status='active' "
             "ORDER BY created_at DESC LIMIT 1"
         )
         prospective_count=self._prospective_games_since_incumbent(incumbent) if incumbent else None
+        head_to_head=None
         if incumbent is not None:
+            # A challenger may replace a live incumbent only if (1) it passes the
+            # walk-forward gates above, (2) the incumbent has produced at least 12
+            # real post-activation pregame forecasts, and (3) a time-honest replay
+            # of the challenger recipe -- fitted only on games that kicked off
+            # before the first post-incumbent game -- beats the incumbent on those
+            # settled live games under the same gates the prospective experiment
+            # loop uses (Brier gain >= 0.0015 on the simulation-consistent
+            # probability, winners >= incumbent, margin/total MAE within 0.10,
+            # positive Brier in >= 60% of weeks, >= 24 games over >= 2 weeks).
             activated=False
+            if walkforward_passed and prospective_count is not None and prospective_count>=12:
+                head_to_head=self._prospective_head_to_head(
+                    rows,incumbent,margin_alpha,total_alpha,
+                    iterations=fold_iterations,learning_rate=learning_rate,l2=l2,
+                )
+                activated=bool(head_to_head.get('passed'))
+            else:
+                head_to_head={'passed':False,'reason':'walkforward_gate_failed' if not walkforward_passed else 'insufficient_prospective_incumbent_forecasts'}
 
+        AdaptiveFactorTrainer._last_excluded={}
         mn,mm,ms,mi,mc,_=self._factor_bundle(
             rows,margin_factor_signals,6,'expected_margin',
             iterations=iterations,learning_rate=learning_rate,l2=l2,
+            dimension='margin',robust=True,
         )
         tn,tm,ts,ti,tc,_=self._factor_bundle(
             rows,total_factor_signals,7,'expected_total',
             iterations=iterations,learning_rate=learning_rate,l2=l2,
+            dimension='total',robust=True,
         )
+        excluded_low_support=dict(AdaptiveFactorTrainer._last_excluded)
         model_id=str(uuid.uuid4())
         version=f'adaptive-factors-{utc_now().replace(":","").replace("-","").replace(".","")}'
         factor_memory={
@@ -565,10 +712,16 @@ class AdaptiveFactorTrainer(CandidateTrainer):
             'margin_means':mm,'margin_scales':ms,'margin_intercept':mi,'margin_corrections':mc,'margin_alpha':margin_alpha,
             'total_means':tm,'total_scales':ts,'total_intercept':ti,'total_corrections':tc,'total_alpha':total_alpha,
             'factor_memory':factor_memory,
+            'signal_clip':self.SIGNAL_CLIP,
+            'masked_historical_signals':{k:list(v) for k,v in self.NOT_PROVABLY_PREGAME_HISTORICAL.items()},
+            'excluded_low_support':excluded_low_support,
         }
         metrics={
             'training_fingerprint':fingerprint,
-            'validation_method':'expanding_walkforward_interpretable_factor_residual_v2',
+            'validation_method':'expanding_walkforward_interpretable_factor_residual_v3_simprob',
+            'probability_path':'poisson_gamma_calibrated_v2_exact_nb_strata',
+            'walkforward_gate_passed':walkforward_passed,
+            'prospective_head_to_head':head_to_head,
             'training_recency_half_life_seasons':6.0,
             'walkforward_folds':folds,
             'adaptive_margin_mae':adaptive_margin,'baseline_margin_mae':baseline_margin,
@@ -578,7 +731,7 @@ class AdaptiveFactorTrainer(CandidateTrainer):
             'base_anchor':BaselineFootballModel.version,
             'prospective_gate_required_games':12 if incumbent is not None else 0,
             'prospective_games_since_incumbent':prospective_count,
-            'prospective_gate_passed':incumbent is None or prospective_count>=12,
+            'prospective_gate_passed':incumbent is None or (prospective_count is not None and prospective_count>=12),
             'validation_provenance':'historical_replay_plus_live_not_guaranteed_prospective',
         }
         with self.database.transaction() as con:
@@ -590,6 +743,11 @@ class AdaptiveFactorTrainer(CandidateTrainer):
                 utc_now(),canonical_json(artifact),canonical_json(metrics),len(rows),
                 sum(fold['validation_rows'] for fold in folds),int(activated),
             ))
+            if activated:
+                con.execute(
+                    "UPDATE model_versions SET approved_by=?,promoted_at=? WHERE model_id=?",
+                    ('odin-auto-walkforward' if incumbent is None else 'odin-auto-walkforward+prospective-h2h',utc_now(),model_id),
+                )
         return AdaptiveFactorTrainingResult(
             model_id,version,len(rows),sum(fold['validation_rows'] for fold in folds),
             adaptive_margin,baseline_margin,adaptive_total,baseline_total,

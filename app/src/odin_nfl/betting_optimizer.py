@@ -87,6 +87,7 @@ class BettingOptimizer:
         proposed = dict(existing)
         metrics = {}
         improved = False
+        retired_offsets = False
         for category in CATEGORIES:
             rows = self._samples(category)
             evidence = {"sample_count": len(rows), "eligible": False}
@@ -132,14 +133,43 @@ class BettingOptimizer:
                     "prospective_evidence":"REAL_PREGAME_2026_WEEK_HOLDOUT",
                 }
                 improved = True
+            else:
+                # Stale-calibration guard. "Not eligible" means no ADDITIONAL
+                # shift beats the published (already offset) probabilities on
+                # the week-disjoint holdout. Whether the carried offset is
+                # stale is tested directly: remove it (shift by -offset) and
+                # compare on the same holdout. Retire it unless keeping it is
+                # better by > 0.0001 Brier; keep any historical slope.
+                prior_cfg = dict(existing.get(category) or {})
+                old = prior_cfg.get("log_odds_offset")
+                if old is not None and abs(float(old)) > 1e-12 and prior_cfg.get("prospective_evidence") == "REAL_PREGAME_2026_WEEK_HOLDOUT":
+                    without = _brier(holdout, -float(old))
+                    keeps = baseline + 0.0001 < without
+                    evidence.update({
+                        "carried_log_odds_offset": float(old),
+                        "holdout_brier_with_carried_offset": baseline,
+                        "holdout_brier_without_carried_offset": without,
+                        "carried_offset_retained": keeps,
+                    })
+                    if not keeps:
+                        kept = {k: v for k, v in prior_cfg.items() if k not in (
+                            "log_odds_offset", "training_samples", "validation_samples", "prospective_evidence")}
+                        if kept:
+                            proposed[category] = kept
+                        else:
+                            proposed.pop(category, None)
+                        evidence["carried_offset_retired_reason"] = "refit_not_eligible_and_carried_offset_not_better_than_none_on_holdout"
+                        retired_offsets = True
             metrics[category] = evidence
         fingerprint = hashlib.sha256(json.dumps(
             {"samples": {cat:self._samples(cat) for cat in CATEGORIES},
-             "optimizer": "pregame-calibration-v2-week-disjoint"},
+             "optimizer": "pregame-calibration-v3-week-disjoint-stale-offset-retire",
+             "existing": existing},
             sort_keys=True,separators=(",",":")).encode()).hexdigest()
         if self.db.one("SELECT policy_id FROM betting_policy_versions WHERE fingerprint=?",(fingerprint,)):
             return {"reused": True, "activated": False, "metrics": metrics}
         policy_id = fingerprint[:24]
+        improved = improved or retired_offsets
         with self.db.transaction() as con:
             if improved:
                 con.execute("UPDATE betting_policy_versions SET status='retired' WHERE status='active'")
@@ -148,3 +178,34 @@ class BettingOptimizer:
                 (policy_id,datetime.now(timezone.utc).isoformat(),"active" if improved else "candidate",
                  fingerprint,json.dumps(proposed,sort_keys=True),json.dumps(metrics,sort_keys=True)))
         return {"reused": False, "activated": improved, "metrics": metrics}
+
+
+def market_readiness(db):
+    """Which markets have met the prospective sample minimums.
+
+    A market is "ready" once the latest optimizer run reached a week-disjoint
+    holdout evaluation for it (>= min_samples outcomes, >= 5 weeks and a
+    holdout of >= min_validation). Before that, its probabilities are
+    uncalibrated model output and must not be published as ACTIONABLE.
+    """
+    rows = db.all("SELECT metrics_json FROM betting_policy_versions ORDER BY created_at DESC LIMIT 25")
+    for row in rows:
+        try:
+            metrics = json.loads(row["metrics_json"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        if isinstance(metrics, dict) and all(isinstance(metrics.get(c), dict) for c in CATEGORIES):
+            return {c: "baseline_brier" in metrics[c] for c in CATEGORIES}
+    return {c: False for c in CATEGORIES}
+
+
+# Markets that must stay below ACTIONABLE until market_readiness() says the
+# sample minimums are met (h2h/spreads have validated calibration evidence).
+SAMPLE_GATED_MARKETS = ("totals", "parlay_2", "parlay_3", "parlay_4", "parlay_5", "parlay_6")
+
+
+def sample_gate_blocks(db_or_readiness, market_type, policy=None):
+    if market_type not in SAMPLE_GATED_MARKETS:
+        return False
+    readiness = db_or_readiness if isinstance(db_or_readiness, dict) else market_readiness(db_or_readiness)
+    return not readiness.get(market_type, False)

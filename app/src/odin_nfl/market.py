@@ -10,7 +10,7 @@ from typing import Iterable
 from .db import Database
 from .domain import MarketQuote, american_to_decimal, american_to_probability, canonical_json, remove_vig, sha256_json
 from .core import CoreForecast
-from .betting_optimizer import active_parameters, calibrate_market_probability
+from .betting_optimizer import active_parameters, calibrate_market_probability, market_readiness, sample_gate_blocks
 from .temporal import as_utc
 
 
@@ -107,9 +107,79 @@ def publication_honesty_gate(
     return tier, ()
 
 
+def _median(values):
+    values = sorted(values)
+    if not values:
+        return None
+    mid = len(values) // 2
+    return values[mid] if len(values) % 2 else 0.5 * (values[mid - 1] + values[mid])
+
+
+def market_home_margin(quotes, home_team: str):
+    """Consensus market home margin implied by the median home spread line."""
+    lines = [float(q.line) for q in quotes if q.market_type == 'spreads' and q.selection == home_team and q.line is not None]
+    median = _median(lines)
+    return None if median is None else -median
+
+
+def disagreement_threshold(database, *, quantile: float = 0.95, min_games: int = 30):
+    """Empirical q95 of |model margin - market margin| on settled 2026 games.
+
+    Uses the last pregame forecast and the last pregame spread snapshot per
+    game, so the guard flags only disagreements larger than ODIN's normal
+    disagreement with the market. Returns None when the sample is too small.
+    """
+    rows = database.all(
+        """SELECT g.game_id,g.home_team,g.commence_time FROM games g
+           WHERE g.season>=2026 AND EXISTS(SELECT 1 FROM settlements s WHERE s.game_id=g.game_id)""")
+    gaps = []
+    for game in rows:
+        kickoff = as_utc(str(game['commence_time']), kickoff=True).isoformat().replace('+00:00', 'Z')
+        candidates = database.all(
+            "SELECT expected_margin,created_at FROM core_forecasts WHERE game_id=? ORDER BY created_at DESC LIMIT 50",
+            (game['game_id'],))
+        forecast = next((c for c in candidates if as_utc(str(c['created_at'])) < as_utc(kickoff)), None)
+        if forecast is None:
+            continue
+        quotes = database.all(
+            "SELECT line,observed_at FROM market_quotes WHERE game_id=? AND market_type='spreads' AND selection=? ORDER BY observed_at DESC LIMIT 400",
+            (game['game_id'], game['home_team']))
+        pre = [q for q in quotes if q['line'] is not None and as_utc(str(q['observed_at'])) < as_utc(kickoff)]
+        if not pre:
+            continue
+        latest = max(str(q['observed_at']) for q in pre)
+        snapshot = [float(q['line']) for q in pre if str(q['observed_at'])[:13] == latest[:13]]
+        median = _median(snapshot)
+        if median is None:
+            continue
+        gaps.append(abs(float(forecast['expected_margin']) + median))
+    if len(gaps) < min_games:
+        return None
+    gaps.sort()
+    index = min(len(gaps) - 1, int(quantile * len(gaps)))
+    return {'threshold_points': gaps[index], 'games': len(gaps), 'quantile': quantile,
+            'median_gap_points': _median(gaps)}
+
+
 class MarketEvaluator:
-    def __init__(self, database: Database):
+    def __init__(self, database: Database, *, verification=None, disagreement=None):
         self.database = database
+        # team -> {'roster_fresh','injury_report','news'}; None = not verified.
+        self.verification = verification
+        self._disagreement = disagreement
+
+    def disagreement(self):
+        if self._disagreement is None:
+            try:
+                self._disagreement = disagreement_threshold(self.database) or {}
+            except Exception:
+                self._disagreement = {}
+        return self._disagreement
+
+    def _verified(self, *teams) -> bool:
+        if not self.verification:
+            return False
+        return all(all(bool(v) for v in (self.verification.get(t) or {'missing': False}).values()) for t in teams)
 
     def _fair(self, forecast: CoreForecast, quote: MarketQuote, home_team: str, away_team: str) -> tuple[float,float]:
         sim = forecast.simulation
@@ -182,7 +252,14 @@ class MarketEvaluator:
                     no_vig[_quote_id(q)] = p
 
         decisions: list[MarketDecision] = []
+        guard = self.disagreement()
+        market_margin = market_home_margin(quotes, str(game['home_team']))
+        gap = None if market_margin is None else abs(forecast.expected_margin - market_margin)
+        disagreement_flag = bool(
+            guard and gap is not None and gap > float(guard['threshold_points'])
+            and not self._verified(str(game['home_team']), str(game['away_team'])))
         policy=active_parameters(self.database)
+        readiness=market_readiness(self.database)
         now = utc_now()
         with self.database.transaction() as con:
             for q in quotes:
@@ -212,6 +289,19 @@ class MarketEvaluator:
                     tier, ev=ev, edge=edge, season_type=season_type
                 )
                 reasons.extend(honesty_reasons)
+                if disagreement_flag:
+                    # Model and market disagree by more than ODIN's q95 normal
+                    # gap and roster/injury/news inputs are not all verified
+                    # fresh: the model is likely missing information.
+                    if tier in ('ACTIONABLE','VALUE_LEAN'):
+                        tier='WATCHLIST'
+                    reasons.append('model_market_disagreement')
+                    reasons.append(f'market_gap={gap:.1f}>q95={float(guard["threshold_points"]):.1f}_unverified_inputs')
+                if tier in ('ACTIONABLE','VALUE_LEAN') and sample_gate_blocks(readiness,q.market_type):
+                    # Uncalibrated market (e.g. totals) below prospective sample
+                    # minimums: model-only, never an actionable bet.
+                    tier='WATCHLIST'
+                    reasons.append('uncalibrated_market_sample_minimum_not_met')
                 did = str(uuid.uuid4())
                 con.execute('''INSERT INTO market_decisions(decision_id,forecast_id,quote_id,fair_probability,market_probability,edge,ev,tier,reason_json,created_at)
                                VALUES(?,?,?,?,?,?,?,?,?,?)''',

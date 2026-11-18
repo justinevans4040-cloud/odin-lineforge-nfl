@@ -263,7 +263,11 @@ def event_to_odds_api(event: dict, *, summary_cache: dict[str, dict] | None = No
 def main(argv: list[str] | None = None) -> int:
     argv = argv or sys.argv[1:]
     out = Path(argv[0]) if argv else DEFAULT_OUT
-    payload = fetch_json(ESPN_SCOREBOARD)
+    url = ESPN_SCOREBOARD
+    if len(argv) >= 3:
+        # Optional slate pin: fetch-espn-odds.py OUT WEEK SEASON
+        url = f"{ESPN_SCOREBOARD}?seasontype=2&week={int(argv[1])}&dates={int(argv[2])}"
+    payload = fetch_json(url)
     events = payload.get("events") or []
     summary_cache: dict[str, dict] = {}
     converted = []

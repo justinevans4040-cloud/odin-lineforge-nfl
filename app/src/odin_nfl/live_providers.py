@@ -19,6 +19,7 @@ from .live import (
     select_kickoff_weather,
 )
 from .player_impact import assess_players
+from .roster_moves import detect_departures
 from .offline_cache import LocalFootballCache
 from .sources.base import SourceObservation
 from .sources.odds_api import normalize_odds_api
@@ -194,6 +195,7 @@ class NflverseLiveDataProvider:
         self.official_injury_client=official_injury_client
         self._target_week = 1
         self._injury_report_rows = []
+        self._roster_moves = {}
         self._depth_rows = []
         cache_root=cache_dir or os.environ.get('ODIN_OFFLINE_CACHE')
         self.cache=LocalFootballCache(cache_root) if cache_root else None
@@ -249,6 +251,7 @@ class NflverseLiveDataProvider:
             'age_minutes':age_minutes,
             'espn_ok':bool(news_sources.get('espn_ok')),
             'source_errors':list(news_sources.get('errors') or []),
+            'unverified_teams':list(news_sources.get('unverified_teams') or []),
             'team_attribution':payload.get('team_attribution'),
         }
 
@@ -293,7 +296,24 @@ class NflverseLiveDataProvider:
             'away_team':x.game.away_team,'venue':x.game.venue,'season_type':x.season_type,'roof':x.roof,'surface':x.surface,'home_rest':x.home_rest,'away_rest':x.away_rest
         } for x in selected]
         self._archive(SourceObservation.create(source,datetime.now(timezone.utc).isoformat().replace('+00:00','Z'),payload),'schedule')
+        self._slate_teams={t for x in selected for t in (x.game.home_team,x.game.away_team)}
         return selected
+
+    def verification_status(self) -> dict[str,dict[str,bool]]:
+        """Per-team freshness of roster/injury/news inputs for this run."""
+        moves=self._roster_moves or {}
+        injuries=self._coverage.get('injuries') or {}
+        official=set(injuries.get('official_report_teams') or [])|set(injuries.get('official_gap_filled_teams') or [])
+        failed_news=set(getattr(self,'_news_failed_teams',set()))|{_canon_team(t) for t in (self._smart_context_meta or {}).get('unverified_teams') or []}
+        out={}
+        for team in getattr(self,'_slate_teams',set()):
+            canon=_canon_team(team)
+            out[team]={
+                'roster_fresh':bool(moves.get('fresh')),
+                'injury_report':canon in official,
+                'news':canon not in failed_news and team not in failed_news,
+            }
+        return out
 
     def load_team_states(self,season:int) -> dict[str,TeamState]:
         seasons=list(range(max(1999,season-self.history_seasons),season))
@@ -408,15 +428,32 @@ class NflverseLiveDataProvider:
         fetched_at=None
         rows=[]
         if self.official_injury_client is not None:
-            try:
-                official=self.official_injury_client.fetch(season,'REG',week)
-                rows=_records(official.get('rows') or [])
-                official_teams={_canon_team(str(team)) for team in (official.get('report_teams') or [])}
-                official_current=bool(official_teams)
-                official_url=official.get('source_url')
-                fetched_at=official.get('fetched_at')
-            except Exception as exc:
-                injury_error=f'{type(exc).__name__}: {exc}'
+            for attempt in range(2):
+                try:
+                    official=self.official_injury_client.fetch(season,'REG',week)
+                    rows=_records(official.get('rows') or [])
+                    official_teams={_canon_team(str(team)) for team in (official.get('report_teams') or [])}
+                    official_current=bool(official_teams)
+                    official_url=official.get('source_url')
+                    fetched_at=official.get('fetched_at')
+                    injury_error=None
+                    break
+                except Exception as exc:
+                    injury_error=f'{type(exc).__name__}: {exc} (attempt {attempt+1})'
+        gap_filled=[]
+        if official_current and not self.offline_active:
+            # Teams on the slate without an official report yet (e.g. early-
+            # week Thursday games) get nflverse injury rows for that week.
+            slate={_canon_team(t) for t in getattr(self,'_slate_teams',set())}
+            missing=slate-official_teams
+            if missing:
+                try:
+                    for row in _records(self.loader.injuries(seasons=season)):
+                        team=_canon_team(str(row.get('team') or ''))
+                        if team in missing and str(row.get('week') or '')!='' and int(float(row.get('week')))==int(week):
+                            rows.append(row); gap_filled.append(team)
+                except Exception as exc:
+                    injury_error=f'{injury_error}; gap_fill {type(exc).__name__}: {exc}' if injury_error else f'gap_fill {type(exc).__name__}: {exc}'
         if not official_current:
             source='nflverse-injuries'
             try: rows=_records(self.loader.injuries(seasons=season))
@@ -456,6 +493,7 @@ class NflverseLiveDataProvider:
             'official_report_current':official_current,
             'official_report_teams':sorted(official_teams),
             'official_report_url':official_url,
+            'official_gap_filled_teams':sorted(set(gap_filled)),
             'fetched_at':fetched_at,
             'primary_error':injury_error,
         }
@@ -486,8 +524,27 @@ class NflverseLiveDataProvider:
             except Exception as error:
                 fantasy_rows=[]
                 extra_coverage['fantasy_opportunity_error']=f'{type(error).__name__}: {error}'
+            # Roster moves: players with recent snaps for a club that is no
+            # longer theirs (trade/release) are Out for that club.
+            roster_rows=[]
+            try:
+                weekly=_records(self.loader.weekly_rosters(seasons=season))
+            except Exception as error:
+                weekly=[]
+                extra_coverage['weekly_roster_error']=f'{type(error).__name__}: {error}'
+            trades=[]
+            trades_fn=getattr(self.loader,'trades',None)
+            if callable(trades_fn):
+                try:
+                    trades=_records(trades_fn(seasons=season))
+                except Exception as error:
+                    extra_coverage['trades_error']=f'{type(error).__name__}: {error}'
+            moves=detect_departures(snaps=snap_rows,weekly_rosters=weekly,trades=trades,season=season,target_week=week)
+            roster_rows=moves['rows']
+            self._roster_moves=moves
+            extra_coverage['roster_moves']={k:v for k,v in moves.items() if k!='rows'}
             analysis=assess_players(
-                report_rows=self._injury_report_rows,
+                report_rows=[*self._injury_report_rows,*roster_rows],
                 snaps=snap_rows,
                 stats=stat_rows,
                 depth=self._depth_rows,
@@ -585,6 +642,7 @@ class NflverseLiveDataProvider:
                     news['with_evidence']+=1
             except Exception:
                 valid=False
+                self._news_failed_teams=set(getattr(self,'_news_failed_teams',set()))|{abbr}
                 result[f'{side}_availability']=0.0
                 result.setdefault('source','news-unavailable')
         if valid: news['valid_games']+=1

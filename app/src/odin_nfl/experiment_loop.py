@@ -8,6 +8,7 @@ from .learning import CandidateTrainer, ModelRegistry
 from .models import AdaptiveFootballModel, margin_factor_signals, total_factor_signals
 from .domain import canonical_json, sha256_json
 from .temporal import is_pregame_forecast, as_utc
+from .sim_probability import from_margin_total, variance_multiplier
 
 FACTORS = [
  ("margin","qb"),("margin","recent_form"),("margin","injury"),
@@ -30,6 +31,7 @@ def variant(model,t):
         total_corrections=dict(model.total_corrections),
         total_intercept=model.total_intercept,total_alpha=model.total_alpha,
         factor_memory=dict(model.factor_memory))
+ if getattr(model,"signal_clip",None) is not None:a["signal_clip"]=model.signal_clip
  g=t["dimension"]; name=t["feature"]
  if a[g+"_alpha"]<=0:raise ValueError("inactive adaptive channel")
  means=a[g+"_means"]; scales=a[g+"_scales"]; cs=a[g+"_corrections"]
@@ -70,7 +72,7 @@ def full_factor_candidate(db, champion, history):
    metrics=json.loads(row["metrics_json"] or "{}")
    artifact=json.loads(row["artifact_json"])
    fp=str(metrics["training_fingerprint"])
-   if (metrics.get("validation_method")!="expanding_walkforward_interpretable_factor_residual_v2"
+   if (metrics.get("validation_method") not in ("expanding_walkforward_interpretable_factor_residual_v2","expanding_walkforward_interpretable_factor_residual_v3_simprob")
        or float(metrics["adaptive_margin_mae"])>float(metrics["baseline_margin_mae"])
        or float(metrics["adaptive_total_mae"])>float(metrics["baseline_total_mae"])
        or float(metrics["adaptive_brier"])>float(metrics["baseline_brier"])+0.005
@@ -113,8 +115,10 @@ def proposals(db,model,history):
    for row,pred,z in zip(recent,forecasts,zs):
     if dim=="margin":
      m=pred.expected_margin+delta*z
-     revised=1/(1+math.exp(-max(-30,min(30,m/6.5))))
-     gains.append((pred.home_win_probability-row[8])**2-(revised-row[8])**2)
+     vm=variance_multiplier(row[2])
+     current=from_margin_total(pred.expected_margin,pred.expected_total,vm)
+     revised=from_margin_total(m,pred.expected_total,vm)
+     gains.append((current-row[8])**2-(revised-row[8])**2)
     else:
      revised=min(80,max(20,pred.expected_total+delta*z))
      gains.append(abs(pred.expected_total-row[7])-abs(revised-row[7]))
@@ -142,11 +146,18 @@ def observe(db,active,t):
   if not is_pregame_forecast(str(r["commence_time"]),str(r["created_at"]),int(r["season"]),str(r["observed_at"])):
    continue
   x=json.loads(r["values_json"]); a=active.predict(x);b=alternative.predict(x)
+  if t.get("prob_method")=="sim_nb_v1":
+   # Simulation-consistent P(win)+0.5*P(tie), the path the live engine publishes.
+   vm=variance_multiplier(x)
+   pa=from_margin_total(a.expected_margin,a.expected_total,vm)
+   pb=from_margin_total(b.expected_margin,b.expected_total,vm)
+  else:
+   pa,pb=a.home_win_probability,b.home_win_probability
   t["predictions"][gid]=dict(week=int(r["week"]),season=int(r["season"]),
    kickoff=str(r["commence_time"]),observed=str(r["observed_at"]),
    feature_sha256=sha256_json(x),
-   a=[a.home_win_probability,a.expected_margin,a.expected_total],
-   b=[b.home_win_probability,b.expected_margin,b.expected_total])
+   a=[pa,a.expected_margin,a.expected_total],
+   b=[pb,b.expected_margin,b.expected_total])
   fresh+=1
  for gid,p in t["predictions"].items():
   if "result" in p:continue
@@ -273,14 +284,14 @@ def run(db,root):
    if full is not None:
     t=dict(full,id=uuid.uuid4().hex,
            champion_version=champion.version,champion_hash=champion.model_hash,
-           created=stamp(),predictions={})
+           created=stamp(),predictions={},prob_method="sim_nb_v1")
    else:
     variants,count=proposals(db,champion,state["history"])
     if not variants:
      return dict(status="waiting_for_supported_historical_signals",training_rows=count)
     t=dict(variants[0],id=uuid.uuid4().hex,version="challenger-"+uuid.uuid4().hex,
            champion_version=champion.version,champion_hash=champion.model_hash,
-           created=stamp(),predictions={})
+           created=stamp(),predictions={},prob_method="sim_nb_v1")
   new=observe(db,champion,t)
   result=score(t);activated=False
   if result:

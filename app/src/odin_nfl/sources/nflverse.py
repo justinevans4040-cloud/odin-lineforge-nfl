@@ -40,6 +40,19 @@ class NflverseLoader:
     def team_stats(self, seasons=None, summary_level='week'):
         return self._module().load_team_stats(seasons=seasons, summary_level=summary_level)
 
+    def trades(self, seasons=None):
+        # nflreadpy.load_trades() takes no season filter; filter here.
+        frame = self._module().load_trades()
+        if seasons is None:
+            return frame
+        wanted = {int(s) for s in (seasons if isinstance(seasons, (list, tuple, set)) else [seasons])}
+        try:
+            import polars as pl
+            return frame.filter(pl.col('season').is_in(sorted(wanted)))
+        except Exception:
+            rows = frame.to_dicts() if hasattr(frame, 'to_dicts') else list(frame)
+            return [r for r in rows if int(r.get('season') or 0) in wanted]
+
     def injuries(self, seasons=None):
         return self._module().load_injuries(seasons=seasons)
 

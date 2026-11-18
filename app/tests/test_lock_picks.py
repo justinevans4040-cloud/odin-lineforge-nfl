@@ -24,7 +24,7 @@ def fixture_model_and_parlays(start=None):
             "odin_probability": .4629613616 if n == 2 else .2911082523286335,
             "odin_odds": 107 if n == 2 else 244,
             "push_probability":.04,
-            "calibration_status":"UNVALIDATED",
+            "calibration_status":"VALIDATED",
             "dependence_method":"unverified_independence_product",
         }
     return source, fixtures, parlay, timestamp.isoformat().replace("+00:00","Z")
@@ -78,3 +78,14 @@ def test_strong_probability_threshold_unaltered():
     locks=select_lock_picks(picks,parlays,times,generated_at_utc=stamp)
     assert locks["parlay_2"] is not None
     assert locks["parlay_3"] is None
+
+
+def test_uncalibrated_parlay_is_watchlist_not_lock():
+    picks,times,parlays,stamp=fixture_model_and_parlays()
+    for n in ("2","3"):
+        parlays[n]["calibration_status"]="UNVALIDATED"
+    locks=select_lock_picks(picks,parlays,times,generated_at_utc=stamp)
+    assert locks["single"]["selection"]=="NE"
+    assert locks["parlay_2"] is None and locks["parlay_3"] is None
+    assert locks["parlay_2_watchlist"]["reason"]=="uncalibrated_parlay_sample_minimum_not_met"
+    assert locks["parlay_3_watchlist"]["calibration_status"]=="UNVALIDATED"

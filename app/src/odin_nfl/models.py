@@ -263,6 +263,9 @@ class AdaptiveFootballModel:
         total_alpha: float,
         factor_memory=None,
         base_version: str = BaselineFootballModel.version,
+        signal_clip=None,
+        masked_historical_signals=None,
+        excluded_low_support=None,
     ):
         if str(base_version) != BaselineFootballModel.version:
             raise ValueError(f'adaptive layer requires {BaselineFootballModel.version}, got {base_version}')
@@ -281,6 +284,13 @@ class AdaptiveFootballModel:
         self.total_corrections = {str(k): float(v) for k,v in total_corrections.items()}
         self.total_alpha = min(1.0,max(0.0,float(total_alpha)))
         self.factor_memory = dict(factor_memory or {})
+        # Robust serving: standardized factor signals are clipped to the range the
+        # learner was trained with, so live inputs outside the historical support
+        # (e.g. stacked injury channels) cannot extrapolate a linear correction.
+        # None keeps the exact legacy behaviour (and model hash) of older artifacts.
+        self.signal_clip = None if signal_clip is None else max(0.5, float(signal_clip))
+        self.masked_historical_signals = dict(masked_historical_signals or {})
+        self.excluded_low_support = dict(excluded_low_support or {})
 
     @property
     def model_hash(self) -> str:
@@ -292,14 +302,17 @@ class AdaptiveFootballModel:
             'total_intercept':self.total_intercept,'total_corrections':self.total_corrections,'total_alpha':self.total_alpha,
             'factor_memory':self.factor_memory,
             'core_model_hash':self.base.model_hash,
+            **({'signal_clip':self.signal_clip} if self.signal_clip is not None else {}),
         })
 
     @staticmethod
-    def _correction(signals,means,scales,coefficients,intercept):
+    def _correction(signals,means,scales,coefficients,intercept,clip=None):
         pieces={}
         value=float(intercept)
         for name,coefficient in coefficients.items():
             z=(float(signals.get(name,means.get(name,0.0)))-means.get(name,0.0))/scales.get(name,1.0)
+            if clip is not None:
+                z=max(-clip,min(clip,z))
             pieces[name]=float(coefficient)*z
             value+=pieces[name]
         return value,pieces
@@ -309,11 +322,11 @@ class AdaptiveFootballModel:
         baseline=self.base.predict(features)
         margin_raw,margin_pieces=self._correction(
             margin_factor_signals(features),self.margin_means,self.margin_scales,
-            self.margin_corrections,self.margin_intercept,
+            self.margin_corrections,self.margin_intercept,self.signal_clip,
         )
         total_raw,total_pieces=self._correction(
             total_factor_signals(features),self.total_means,self.total_scales,
-            self.total_corrections,self.total_intercept,
+            self.total_corrections,self.total_intercept,self.signal_clip,
         )
         margin_adjustment=self.margin_alpha*margin_raw
         total_adjustment=self.total_alpha*total_raw
