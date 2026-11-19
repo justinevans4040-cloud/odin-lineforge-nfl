@@ -15,7 +15,7 @@ from .live_providers import NflverseLiveDataProvider, OddsApiLiveProvider, JsonO
 from .sources.nflverse import NflverseLoader
 from .sources.odds_api import OddsApiClient
 from .sources.weather import NwsWeatherClient, OpenMeteoWeatherClient
-from .sources.news import GdeltNewsClient, EspnTeamNewsClient, ResilientNewsClient
+from .sources.news import GdeltNewsClient, EspnTeamNewsClient, GoogleNewsRssClient, ResilientNewsClient
 from .sources.geocode import NominatimVenueGeocoder
 from .sources.official_injuries import NflOfficialInjuryClient
 from .distributed import DistributedSimulator, serve_worker
@@ -55,9 +55,11 @@ def _build_live_runner(settings: Settings, db: Database, *, odds_json: Path | No
         archive=archive,
         geocoder=NominatimVenueGeocoder(settings.data_dir/'venue-cache.json'),
         weather_clients=(NwsWeatherClient(),OpenMeteoWeatherClient()),
-        # GDELT frequently times out; retry, then fall back to ESPN team news.
+        # GDELT is rate limited and sometimes times out; retry, then Google
+        # News RSS, then ESPN team news.
         news_client=ResilientNewsClient([
             GdeltNewsClient(),
+            GoogleNewsRssClient(),
             EspnTeamNewsClient(name_to_abbr={v.lower():k for k,v in TEAM_ABBR_TO_NAME.items()}),
         ]),
         history_seasons=3,

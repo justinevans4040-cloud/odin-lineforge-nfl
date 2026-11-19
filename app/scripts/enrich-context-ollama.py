@@ -12,11 +12,17 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 from odin_nfl.live_providers import TEAM_ABBR_TO_NAME, _news_score
-from odin_nfl.sources.news import GdeltNewsClient, EspnTeamNewsClient, _availability_tags
+from odin_nfl.sources.news import GdeltNewsClient, EspnTeamNewsClient, GoogleNewsRssClient, _availability_tags, dedupe_articles
 from odin_nfl.sources.ollama_client import DEFAULT_MODEL, ollama_generate_json
 
 SKIP_OLLAMA = os.environ.get('ODIN_SMART_INPUTS_SKIP_OLLAMA', '') in ('1', 'true', 'yes')
-GDELT_TIMEOUT = float(os.environ.get('ODIN_GDELT_TIMEOUT', '8'))
+# GDELT's TLS handshake alone takes ~12 s from Ichabod; 8 s always timed out.
+GDELT_TIMEOUT = float(os.environ.get('ODIN_GDELT_TIMEOUT', '30'))
+GDELT_BREAKER = max(1, int(os.environ.get('ODIN_GDELT_BREAKER', '2')))
+# GDELT is rate limited (one call per ODIN_GDELT_MIN_INTERVAL seconds), so it
+# is queried team by team within this wall-clock budget; teams it does not
+# reach are still covered by Google News and ESPN.
+GDELT_BUDGET_S = float(os.environ.get('ODIN_GDELT_BUDGET', '150'))
 OLLAMA_CHUNK_SIZE = max(1, int(os.environ.get('ODIN_SMART_OLLAMA_CHUNK', '2')))
 OLLAMA_TIMEOUT = float(os.environ.get('ODIN_SMART_OLLAMA_TIMEOUT', '60'))
 SEASON_TYPE = os.environ.get('ODIN_SEASON_TYPE', 'REG').upper()
@@ -145,6 +151,52 @@ def _fetch_gdelt(client: GdeltNewsClient, abbr: str) -> dict:
     return obs.payload if isinstance(obs.payload, dict) else {}
 
 
+def _fetch_google(client: GoogleNewsRssClient, abbr: str) -> dict:
+    team = TEAM_ABBR_TO_NAME.get(abbr, abbr)
+    obs = client.search_team(team, timespan='3d', max_records=25)
+    return obs.payload if isinstance(obs.payload, dict) else {}
+
+
+def _gdelt_sequential(client, teams: list[str], budget_s: float, clock=None,
+                      breaker: int = GDELT_BREAKER) -> tuple[dict, list[str], list[str]]:
+    """Query GDELT one team at a time (its rate limit) until the budget runs out.
+
+    After ``breaker`` consecutive failures (HTTP 429 or handshake timeouts),
+    the rest of the slate is skipped for this run instead of burning the budget."""
+    import time
+    clock = clock or time.monotonic
+    start = clock()
+    got: dict[str, dict] = {}
+    errors: list[str] = []
+    skipped: list[str] = []
+    fails = 0
+    for abbr in teams:
+        if clock() - start >= budget_s or fails >= breaker:
+            skipped.append(abbr)
+            continue
+        try:
+            got[abbr] = _fetch_gdelt(client, abbr)
+            fails = 0
+        except Exception as exc:
+            fails += 1
+            errors.append(f'gdelt:{abbr}:{type(exc).__name__}:{exc}')
+    return got, errors, skipped
+
+
+def _multi_source_score(abbr: str, *sources: dict) -> float:
+    """Mean of each working source's keyword score for one team.
+
+    The keyword scale was set when ESPN was the only feed; summing headlines
+    from several feeds would make well-covered teams look more injured just
+    because more outlets wrote about them. Averaging per source keeps the
+    scale and lets the feeds corroborate (or dilute) each other. Duplicate
+    stories inside a source count once."""
+    scores = [_news_score({'articles': dedupe_articles(src[abbr].get('articles') or [])})
+              for src in sources if abbr in src and (src[abbr].get('articles') is not None)
+              and src[abbr].get('articles')]
+    return sum(scores) / len(scores) if scores else 0.0
+
+
 def _fetch_espn_news() -> dict[str, dict]:
     req = Request(
         'https://site.api.espn.com/apis/site/v2/sports/football/nfl/news?limit=100',
@@ -225,23 +277,30 @@ def main(argv: list[str] | None = None) -> int:
     games_out: dict[str, dict] = {}
 
     teams=sorted({str(event.get(side) or '').upper() for event in events for side in ('away_team','home_team')} - {''})
-    # GDELT is an optional corroborating source and frequently times out.
-    # Bound total latency by probing independent teams concurrently.
-    with ThreadPoolExecutor(max_workers=min(8,max(1,len(teams)))) as pool:
-        futures={pool.submit(_fetch_gdelt,client,abbr):abbr for abbr in teams}
+    # Google News RSS for every team (parallel, fast) while GDELT runs team by
+    # team under its rate limit. Both are attributed by a quoted club-name query.
+    google: dict[str, dict] = {}
+    google_ok = 0
+    with ThreadPoolExecutor(max_workers=min(8,max(1,len(teams)))+1) as pool:
+        gdelt_future=pool.submit(_gdelt_sequential,client,teams,GDELT_BUDGET_S)
+        futures={pool.submit(_fetch_google,GoogleNewsRssClient(),abbr):abbr for abbr in teams}
         for future in as_completed(futures):
             abbr=futures[future]
             try:
-                gdelt[abbr]=future.result(); gdelt_ok+=1
+                google[abbr]=future.result(); google_ok+=1
             except Exception as exc:
-                gdelt[abbr]={'articles': []}
-                source_errors.append(f'gdelt:{abbr}:{type(exc).__name__}:{exc}')
-    # Fallback: per-team ESPN news (with one retry) for teams GDELT missed.
+                google[abbr]={'articles': []}
+                source_errors.append(f'google_news:{abbr}:{type(exc).__name__}:{exc}')
+        gdelt_got, gdelt_errors, gdelt_skipped = gdelt_future.result()
+    gdelt.update(gdelt_got); gdelt_ok=len(gdelt_got)
+    source_errors.extend(gdelt_errors)
+    source_errors.extend(f'gdelt:{abbr}:skipped_budget_or_breaker' for abbr in gdelt_skipped)
+    # Per-team ESPN news (one retry) for every team: a third independent feed.
+    # A team is unverified only when every news source failed for it.
     unverified_teams=[]
+    espn_team_ok=0
     team_news=EspnTeamNewsClient(name_to_abbr={v.lower():k for k,v in TEAM_ABBR_TO_NAME.items()})
     for abbr in teams:
-        if abbr in gdelt and (gdelt[abbr].get('articles') or not any(e.startswith(f'gdelt:{abbr}:') for e in source_errors)):
-            continue
         fetched=None
         for attempt in range(2):
             try:
@@ -249,10 +308,14 @@ def main(argv: list[str] | None = None) -> int:
                 break
             except Exception as exc:
                 source_errors.append(f'espn_team:{abbr}#{attempt+1}:{type(exc).__name__}:{exc}')
+        google_failed=any(e.startswith(f'google_news:{abbr}:') for e in source_errors)
         if fetched is None:
-            unverified_teams.append(abbr)
+            if abbr not in gdelt and google_failed:
+                unverified_teams.append(abbr)
         else:
-            gdelt[abbr]={'articles':list(fetched.get('articles') or [])}
+            espn_team_ok+=1
+            espn.setdefault(abbr,{'articles':[]})
+            espn[abbr]={'articles':[*(espn[abbr].get('articles') or []),*list(fetched.get('articles') or [])]}
 
     for event in events:
         away = _canon_abbr(event.get('away_team'))
@@ -260,10 +323,14 @@ def main(argv: list[str] | None = None) -> int:
         if not away or not home:
             continue
         matchup = f'{away}@{home}'
-        home_payload={'articles': [*(gdelt.get(home, {}).get('articles') or []), *(espn.get(home, {}).get('articles') or [])]}
-        away_payload={'articles': [*(gdelt.get(away, {}).get('articles') or []), *(espn.get(away, {}).get('articles') or [])]}
-        keyword_home = _news_score(home_payload)
-        keyword_away = _news_score(away_payload)
+        home_payload={'articles': dedupe_articles([*(gdelt.get(home, {}).get('articles') or []),
+                                                   *(google.get(home, {}).get('articles') or []),
+                                                   *(espn.get(home, {}).get('articles') or [])])}
+        away_payload={'articles': dedupe_articles([*(gdelt.get(away, {}).get('articles') or []),
+                                                   *(google.get(away, {}).get('articles') or []),
+                                                   *(espn.get(away, {}).get('articles') or [])])}
+        keyword_home = _multi_source_score(home, gdelt, google, espn)
+        keyword_away = _multi_source_score(away, gdelt, google, espn)
         slate_rows.append(
             {
                 'matchup': matchup,
@@ -304,22 +371,17 @@ def main(argv: list[str] | None = None) -> int:
         elif errors:
             ollama_error = '; '.join(errors[:2])
 
+    news_label = '+'.join(n for n, ok in (('espn', espn_ok), ('gdelt', gdelt_ok > 0), ('google_news', google_ok > 0)) if ok) + '-keywords'
     for row in slate_rows:
         matchup = row['matchup']
         away, home = matchup.split('@', 1)
         keyword_home = float(row['keyword_home'])
         keyword_away = float(row['keyword_away'])
-        ollama_row = _find_ollama_row(away, home, ollama_games)
-        if ollama_row:
-            # LLM is an auditor/extractor only. It cannot numerically alter a
-            # forecast; deterministic tagged evidence is the sole input.
-            home_score = _clamp(keyword_home)
-            away_score = _clamp(keyword_away)
-            source = 'espn+gdelt-keywords' if espn_ok else 'gdelt-keywords'
-        else:
-            home_score = _clamp(keyword_home)
-            away_score = _clamp(keyword_away)
-            source = 'espn+gdelt-keywords' if espn_ok else 'gdelt-keywords'
+        # The LLM is an auditor/extractor only. It cannot numerically alter a
+        # forecast; deterministic tagged evidence is the sole input.
+        home_score = _clamp(keyword_home)
+        away_score = _clamp(keyword_away)
+        source = news_label
         games_out[matchup] = {
             'matchup': matchup,
             'home_team': home,
@@ -348,7 +410,9 @@ def main(argv: list[str] | None = None) -> int:
         'ollama_error': ollama_error,
         'ollama_games_parsed': len(ollama_games),
         'ollama_authority': 'audit_only_no_numeric_weight',
-        'news_sources': {'espn_ok':espn_ok,'gdelt_teams_ok':gdelt_ok,'errors':source_errors[:40],'unverified_teams':sorted(unverified_teams)},
+        'news_sources': {'espn_ok':espn_ok,'gdelt_teams_ok':gdelt_ok,'google_news_teams_ok':google_ok,'espn_team_news_ok':espn_team_ok,'teams':len(teams),
+                         'sources_working':sum(1 for ok in (espn_ok, gdelt_ok > 0, google_ok > 0) if ok),
+                         'errors':source_errors[:40],'unverified_teams':sorted(unverified_teams)},
         'team_attribution':'exact_full_name_or_espn_category',
         'evidence_games': evidence_games,
         'games': games_out,

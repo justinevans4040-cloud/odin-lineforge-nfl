@@ -15,6 +15,11 @@ from pathlib import Path
 DEFAULT_MODEL = os.environ.get("ODIN_OLLAMA_MODEL", "ministral-3:3b")
 OLLAMA_URL = os.environ.get("ODIN_OLLAMA_URL", "http://127.0.0.1:11434")
 SKIP_OLLAMA = os.environ.get("ODIN_ODDS_VALIDATE_SKIP_OLLAMA", "") in ("1", "true", "yes")
+# A 12-game snapshot made the 3B model run out of tokens mid-JSON
+# ("ollama_bad_json"). Review a few games per call with room to answer.
+OLLAMA_CHUNK_EVENTS = max(1, int(os.environ.get("ODIN_ODDS_VALIDATE_CHUNK", "4")))
+OLLAMA_NUM_PREDICT = int(os.environ.get("ODIN_ODDS_VALIDATE_NUM_PREDICT", "1024"))
+OLLAMA_TIMEOUT_S = float(os.environ.get("ODIN_ODDS_VALIDATE_TIMEOUT", "90"))
 
 AMERICAN_MIN, AMERICAN_MAX = -10000, 10000
 JUICE_MIN, JUICE_MAX = -500, 500
@@ -112,9 +117,9 @@ def deterministic_checks(payload: list) -> list[dict]:
     return flags
 
 
-def summarize_for_llm(payload: list, max_events: int = 12) -> str:
+def summarize_for_llm(payload: list, max_events: int = 12, offset: int = 0) -> str:
     rows = []
-    for event in payload[:max_events]:
+    for event in payload[offset:offset + max_events]:
         home = event.get("home_team")
         away = event.get("away_team")
         markets: dict = {}
@@ -134,6 +139,35 @@ def summarize_for_llm(payload: list, max_events: int = 12) -> str:
     return json.dumps(rows, separators=(",", ":"))
 
 
+def ollama_review_chunked(payload: list, model: str, review=None) -> tuple[list[dict], str | None]:
+    """Review the snapshot a few games at a time; retry a bad reply once.
+
+    Returns (flags, summary) or (flags, 'ollama_...' error) when no chunk could be read.
+    """
+    review = review or ollama_review
+    flags: list[dict] = []
+    summaries: list[str] = []
+    errors: list[str] = []
+    for start in range(0, len(payload), OLLAMA_CHUNK_EVENTS):
+        chunk = summarize_for_llm(payload, OLLAMA_CHUNK_EVENTS, start)
+        got, res = review(chunk, model)
+        if isinstance(res, str) and res.startswith("ollama_bad_json"):
+            got, res = review(chunk, model)
+        if isinstance(res, str) and res.startswith("ollama_"):
+            errors.append(res)
+            continue
+        flags.extend(got)
+        if res:
+            summaries.append(res)
+    reviewed = -(-len(payload) // OLLAMA_CHUNK_EVENTS) - len(errors)
+    if reviewed <= 0 and errors:
+        return flags, errors[0]
+    note = f"{reviewed}/{reviewed + len(errors)} chunks reviewed"
+    if errors:
+        note += f"; unreadable: {errors[0][:80]}"
+    return flags, "; ".join([note, *summaries[:3]])
+
+
 def ollama_review(summary_json: str, model: str) -> tuple[list[dict], str | None]:
     prompt = (
         "You are an NFL odds QA checker. Review this odds JSON snapshot ONLY for clearly corrupt data."
@@ -147,10 +181,10 @@ def ollama_review(summary_json: str, model: str) -> tuple[list[dict], str | None
         f"SNAPSHOT:\n{summary_json}"
     )
     body = json.dumps({"model": model, "prompt": prompt, "stream": False, "format": "json",
-                       "options": {"temperature": 0, "num_predict": 512}}).encode()
+                       "options": {"temperature": 0, "num_predict": OLLAMA_NUM_PREDICT}}).encode()
     req = urllib.request.Request(f"{OLLAMA_URL}/api/generate", data=body, headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=180) as resp:
+        with urllib.request.urlopen(req, timeout=OLLAMA_TIMEOUT_S) as resp:
             data = json.load(resp)
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
         return [], f"ollama_unreachable: {exc}"
@@ -222,16 +256,21 @@ def main(argv: list[str] | None = None) -> int:
     ollama_error = None
 
     if not args.skip_ollama and payload:
-        ollama_flags, result = ollama_review(summarize_for_llm(payload), args.model)
+        ollama_flags, result = ollama_review_chunked(payload, args.model)
         if isinstance(result, str) and result.startswith("ollama_"):
             ollama_error = result
         else:
             ollama_summary = result
 
+    # The local model is an advisory second reader. Its flags are recorded but
+    # never count as warnings or block odds: on the 2026-11-18 snapshot it
+    # called ordinary -759/+550 moneylines "absurd". Only the deterministic
+    # rules above decide critical/warn.
     for f in ollama_flags:
-        if f.get("level") == "critical":
-            f["level"] = "warn"
+        f["level"] = "advisory"
+        if not str(f.get("code", "")).startswith("ollama_"):
             f["code"] = f"ollama_{f.get('code', 'flag')}"
+        if not str(f.get("message", "")).startswith("[ollama advisory]"):
             f["message"] = f"[ollama advisory] {f.get('message', '')}"
 
     flags = merge_flags(det_flags, ollama_flags)
@@ -247,6 +286,7 @@ def main(argv: list[str] | None = None) -> int:
         "flags": flags,
         "critical_count": len(critical),
         "warn_count": len(warns),
+        "advisory_count": len(ollama_flags),
         "ollama_model": None if args.skip_ollama else args.model,
         "ollama_summary": ollama_summary,
         "ollama_error": ollama_error,
@@ -256,7 +296,8 @@ def main(argv: list[str] | None = None) -> int:
 
     print(
         f"ODDS_VALIDATE events={len(payload)} books={stats['total_bookmakers']} "
-        f"avg={stats['avg_books_per_event']} critical={len(critical)} warn={len(warns)} out={out_path}"
+        f"avg={stats['avg_books_per_event']} critical={len(critical)} warn={len(warns)} "
+        f"advisory={len(ollama_flags)} ollama={'ok' if ollama_summary else (ollama_error or 'skipped')[:40]} out={out_path}"
     )
     if critical:
         return 1

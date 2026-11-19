@@ -55,16 +55,49 @@ def build_team_news_query(team: str, players: Sequence[str]=()) -> str:
     return f'{entity_block} {context}'
 
 
+# GDELT's DOC API allows one request every 5 seconds per client; faster
+# bursts get HTTP 429, which is what made every team fail when 8 teams were
+# queried at once. Override with ODIN_GDELT_MIN_INTERVAL.
+GDELT_MIN_INTERVAL_S=float(__import__('os').environ.get('ODIN_GDELT_MIN_INTERVAL','5.0'))
+
+
 class GdeltNewsClient:
     BASE='https://api.gdeltproject.org/api/v2/doc/doc'
-    def __init__(self, *, timeout: float=15.0, user_agent: str='ODIN-LINEFORGE-NFL/0.1'):
+    _lock=__import__('threading').Lock()
+    _last=[0.0]
+
+    def __init__(self, *, timeout: float=15.0, user_agent: str='ODIN-LINEFORGE-NFL/0.1', min_interval: float|None=None,
+                 sleep=None, clock=None):
+        import time
         self.timeout=timeout; self.user_agent=user_agent
+        self.min_interval=GDELT_MIN_INTERVAL_S if min_interval is None else float(min_interval)
+        self.sleep=sleep or time.sleep; self.clock=clock or time.monotonic
+
+    def _throttle(self) -> None:
+        with self._lock:
+            wait=self._last[0]+self.min_interval-self.clock()
+            if wait>0:
+                self.sleep(wait)
+            self._last[0]=self.clock()
 
     def search(self, query: str, *, timespan: str='3d', max_records: int=75) -> SourceObservation:
+        from urllib.error import HTTPError
         params=urlencode({'query':query,'mode':'artlist','format':'json','sort':'datedesc','timespan':timespan,'maxrecords':min(max(max_records,1),250)})
         req=Request(f'{self.BASE}?{params}',headers={'User-Agent':self.user_agent,'Accept':'application/json'})
-        with urlopen(req,timeout=self.timeout) as response:
-            payload=json.load(response)
+        payload=None
+        for attempt in range(2):
+            self._throttle()
+            try:
+                with urlopen(req,timeout=self.timeout) as response:
+                    raw=response.read()
+                # GDELT answers rate-limit and query errors with a plain-text body.
+                payload=json.loads(raw.decode('utf-8','replace') or '{}')
+                break
+            except HTTPError as exc:
+                if exc.code!=429 or attempt:
+                    raise
+            except json.JSONDecodeError as exc:
+                raise ValueError(f'gdelt non-json reply: {exc}') from exc
         articles=normalize_gdelt_articles(payload)
         observed=articles[0].seen_at if articles and articles[0].seen_at else utc_now()
         normalized=[a.__dict__ for a in articles]
@@ -129,6 +162,79 @@ class EspnTeamNewsClient:
                              'tags': list(_availability_tags(f'{headline} {description}'))})
         observed = articles[0]['seen_at'] if articles else utc_now()
         return SourceObservation.create('espn-team-news', observed, {'team': team, 'team_id': team_id, 'articles': articles})
+
+
+GOOGLE_NEWS_CONTEXT='(injury OR injured OR questionable OR doubtful OR "ruled out" OR practice OR inactive OR "expected to play")'
+
+
+def _clean_gn_title(title: str, source: str) -> str:
+    t=str(title or '').strip()
+    if source and t.endswith(f' - {source}'):
+        t=t[:-len(source)-3].strip()
+    return t
+
+
+class GoogleNewsRssClient:
+    """Per-team Google News RSS search (no key). The query names the club in
+    quotes, so every item is attributed by the search itself, like GDELT."""
+    BASE='https://news.google.com/rss/search'
+
+    def __init__(self, *, timeout: float=12.0, user_agent: str='Mozilla/5.0 ODIN-LINEFORGE-NFL/0.4'):
+        self.timeout=timeout; self.user_agent=user_agent
+
+    def search_team(self, team: str, players: Sequence[str]=(), *, timespan: str='3d', max_records: int=75) -> SourceObservation:
+        import xml.etree.ElementTree as ET
+        from email.utils import parsedate_to_datetime
+        days=int(''.join(ch for ch in timespan if ch.isdigit()) or 3)
+        q=f'"{team}" {GOOGLE_NEWS_CONTEXT} when:{days}d'
+        req=Request(f'{self.BASE}?{urlencode({"q":q,"hl":"en-US","gl":"US","ceid":"US:en"})}',
+                    headers={'User-Agent':self.user_agent,'Accept':'application/rss+xml,application/xml'})
+        with urlopen(req,timeout=self.timeout) as response:
+            root=ET.fromstring(response.read())
+        articles=[]
+        # Google's matching is loose (a Commanders search returns Eagles and
+        # NHL Panthers stories). Keep only headlines that name this club by
+        # full name or nickname, the same attribution rule as ESPN news.
+        names={str(team or '').lower()}
+        parts=str(team or '').split()
+        if len(parts)>1:
+            names.add(parts[-1].lower())
+        rejected=0
+        for item in root.iter('item'):
+            src_el=item.find('source')
+            source=(src_el.text or '').strip() if src_el is not None else ''
+            title=_clean_gn_title(item.findtext('title') or '',source)
+            if not title:
+                continue
+            low=title.lower()
+            if not any(n and n in low for n in names):
+                rejected+=1
+                continue
+            try:
+                seen=parsedate_to_datetime(item.findtext('pubDate') or '').isoformat()
+            except (TypeError,ValueError):
+                seen=''
+            articles.append({'url':str(item.findtext('link') or ''),'title':title,'seen_at':seen,
+                             'domain':(src_el.get('url') if src_el is not None else '') or source,
+                             'language':'English','source_country':'US','publisher':source,
+                             'tags':list(_availability_tags(title))})
+            if len(articles)>=max_records:
+                break
+        observed=articles[0]['seen_at'] if articles and articles[0]['seen_at'] else utc_now()
+        return SourceObservation.create('google-news-rss',observed,{'team':team,'query':q,'articles':articles,
+                                                                    'rejected_unattributed':rejected})
+
+
+def dedupe_articles(articles: Sequence[dict]) -> list[dict]:
+    """One story counts once even when several feeds or publishers carry it."""
+    import re
+    out=[]; seen=set()
+    for a in articles or []:
+        key=re.sub(r'[^a-z0-9]+',' ',str(a.get('title') or '').lower()).strip()
+        if not key or key in seen:
+            continue
+        seen.add(key); out.append(a)
+    return out
 
 
 class ResilientNewsClient:
