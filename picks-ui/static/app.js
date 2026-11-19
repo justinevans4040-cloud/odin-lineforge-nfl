@@ -11,6 +11,7 @@ let openParam = qs.get("open"); // deep link: ?open=all or ?open=<game id>,<game
 let celebrated = new Set(JSON.parse(sessionStorage.getItem("odinCelebrated") || "[]"));
 let lastData = {};
 let timer = null;
+let scrollTo = null;
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const am = (p) => (p === null || p === undefined) ? "—" : (p > 0 ? `+${p}` : `${p}`);
@@ -48,6 +49,8 @@ function brandImg(group, key, name) {
   return `<span class="bb">${initials(name)}</span>`;
 }
 const bookChip = (b) => b ? `<span class="bookchip" title="${esc(b.raw)}${b.feed ? " via " + esc(b.feed) : ""}">${brandImg("books", b.key, b.name)}${esc(b.name)}${b.exchange ? '<span class="ex">exchange</span>' : ""}</span>` : "";
+const acts = (key, big) => key ? `<div class="acts ${big ? "big" : ""}"><button class="btn add" data-add="${esc(key)}"><i>+</i> Slip</button><button class="btn ghost" data-calc="${esc(key)}">Calculator</button></div>` : "";
+window.ODIN = { esc, am, pct, spct, sline, money, pt, teamLogo: (lg, abbr, cls) => teamLogo(lg, abbr, cls), bookChip };
 const pickText = (p) => p.market_type === "h2h" ? `${p.selection} ML` : p.market_type === "spreads" ? `${p.selection} ${sline(p.line)}` : `${p.selection} ${p.line ?? ""}`;
 
 function countUp(root) {
@@ -90,6 +93,7 @@ function nflBet(b) {
     <div class="bet-main">
       <div class="bet-pick"><span data-f="pick">${esc(pickText(b))}</span><span class="price" data-f="price" data-v="${b.price_american}">${am(b.price_american)}</span></div>
       <div class="bet-meta">${bookChip(b.book)}<span>${esc(b.away)} @ ${esc(b.home)}</span><span>${pt(b.kickoff_at_utc)}</span></div>
+      ${acts(b.leg_key, true)}
       <div class="meter"><div class="lbl"><span>ODIN <b data-f="odin" data-v="${b.odin_probability}" data-count="${b.odin_probability}" data-fmt="pct">${pct(b.odin_probability)}</b></span><span>Market (no-vig) <b data-f="mkt" data-v="${b.market_probability}">${pct(b.market_probability)}</b></span></div>
         <div class="bar"><i class="mk" data-w="${(b.market_probability * 100).toFixed(2)}%"></i><i class="od" data-w="${(b.odin_probability * 100).toFixed(2)}%"></i></div></div>
     </div>
@@ -104,7 +108,7 @@ function nflLean(l) {
   return `<div class="lean" data-pick="${esc(l.decision_id)}" data-game="${esc(l.game_id)}">${teamLogo("nfl", l.selection)}
     <div><div class="lp"><span data-f="pick">${esc(pickText(l))}</span><span class="price" data-f="price" data-v="${l.price_american}">${am(l.price_american)}</span> ${bookChip(l.book)}</div>
     <div class="why">${esc(l.away)} @ ${esc(l.home)} · engine ${esc(l.tier)} · ${fails.map((f) => `<span class="fail">✕ ${esc(f.name)}</span>: ${esc(f.why)}`).join(" · ")}</div></div>
-    <div class="ln">ODIN <b data-f="odin" data-v="${l.odin_probability}">${pct(l.odin_probability)}</b> vs <b data-f="mkt" data-v="${l.market_probability}">${pct(l.market_probability)}</b> · edge <b data-f="edge" data-v="${l.edge}">${spct(l.edge)}</b> · EV <b data-f="ev" data-v="${l.ev}">${spct(l.ev)}</b> · no stake</div></div>`;
+    <div class="ln">ODIN <b data-f="odin" data-v="${l.odin_probability}">${pct(l.odin_probability)}</b> vs <b data-f="mkt" data-v="${l.market_probability}">${pct(l.market_probability)}</b> · edge <b data-f="edge" data-v="${l.edge}">${spct(l.edge)}</b> · EV <b data-f="ev" data-v="${l.ev}">${spct(l.ev)}</b> · no stake${l.started ? "" : acts(l.leg_key)}</div></div>`;
 }
 
 function nflGame(g, d) {
@@ -155,7 +159,7 @@ function nflDetail(g, d) {
     : w.source === "roof-closed" ? `Roof closed (${esc(w.roof)}) — weather not a factor` : `Not matched to this cycle's NWS pull${w.roof ? " · " + esc(w.roof) : ""}`;
   const nw = g.news || {};
   const books = g.books || {};
-  return `<div class="dgrid">
+  return `<div class="dgrid">${builder(g.legs, "nfl", g)}
     <div class="box"><h4>Market vs ODIN</h4><table class="vs"><tr><th></th><th>Market</th><th>ODIN</th></tr>${rows.join("")}</table>
       <div class="kv" style="margin-top:10px"><span>Sportsbook quotes</span><span>${g.quote_count}</span><span>Rest</span><span>${esc(g.away)} ${g.away_rest ?? "—"}d · ${esc(g.home)} ${g.home_rest ?? "—"}d</span><span>Venue</span><span style="font-family:var(--font)">${esc(g.venue || "—")}</span><span>Surface</span><span>${esc(g.surface || "—")}${g.roof ? " · " + esc(g.roof) : ""}</span><span>Weather</span><span>${wx}</span></div></div>
     <div class="box"><h4>Why ODIN leans this way <small style="letter-spacing:0;text-transform:none;color:var(--dim)">core model factors, points toward ${esc(g.home)}</small></h4>${fac || '<span style="color:var(--dim)">No factor breakdown in this forecast</span>'}</div>
@@ -169,6 +173,28 @@ function nflDetail(g, d) {
       <div class="kv"><span>${esc(g.away)} availability</span><span>${nw.away_availability ?? "—"}</span><span>${esc(g.home)} availability</span><span>${nw.home_availability ?? "—"}</span></div>
       <ul class="news">${[...new Set([...(nw.away_headlines || []), ...(nw.home_headlines || [])])].map((h) => `<li>${esc(h)}</li>`).join("")}</ul></div>
   </div>`;
+}
+/* Bet builder: every market/line the engine priced for this game, at the best real book price. */
+function builder(legs, lg, g) {
+  if (!legs || !legs.length) return "";
+  const FAMN = { h2h: "Moneyline", moneyline: "Moneyline", spreads: "Spread", spread: "Spread", totals: "Total", total: "Total" };
+  const label = (l) => (l.market === "h2h" || l.market === "moneyline") ? `${l.selection} ML` : (l.market === "spreads" || l.market === "spread") ? `${l.selection} ${sline(l.line)}` : `${l.selection} ${l.line}`;
+  const started = legs.some((l) => l.started);
+  const bets = new Set(((lastData[lg] || {}).bets || []).map((b) => b.leg_key)), leans = new Set(((lastData[lg] || {}).leans || []).map((b) => b.leg_key));
+  const lrow = (l) => `<div class="lrow ${bets.has(l.key) ? "isbet" : leans.has(l.key) ? "islean" : ""}">
+      <span class="lsel">${(l.market === "totals" || l.market === "total") ? "" : teamLogo(lg, l.selection, "logo-mini")}<b>${esc(label(l))}</b>${bets.has(l.key) ? '<span class="ltag bet">BET</span>' : leans.has(l.key) ? '<span class="ltag lean">LEAN</span>' : ""}${l.sport === "nfl" && !l.calibrated ? '<span class="ltag unc">uncalibrated</span>' : ""}</span>
+      <span class="lpx"><b>${am(l.price)}</b>${bookChip(l.book)}</span>
+      <span class="lnum"><i>ODIN</i>${pct(l.odin_p)}</span><span class="lnum"><i>Mkt</i>${pct(l.market_p)}</span><span class="lnum ${l.ev >= 0 ? "g" : ""}"><i>EV</i>${l.ev == null ? "—" : spct(l.ev)}</span>
+      <span class="lbtn">${started ? '<span class="ltag">started</span>' : `<button class="ic add" data-add="${esc(l.key)}" title="Add to parlay slip">+</button><button class="ic" data-calc="${esc(l.key)}" title="Open in calculator">=</button>`}</span></div>`;
+  const fams = [...new Set(legs.map((l) => FAMN[l.market]))];
+  const body = fams.map((f) => {
+    const L = legs.filter((l) => FAMN[l.market] === f);
+    const main = L.filter((l) => l.consensus !== false), alt = L.filter((l) => l.consensus === false);
+    return `<div class="bfam"><div class="bfh">${esc(f)}</div>${main.map(lrow).join("")}${alt.length ? `<details class="alts"><summary>${alt.length} more line${alt.length > 1 ? "s" : ""} ODIN priced</summary>${alt.map(lrow).join("")}</details>` : ""}</div>`;
+  }).join("");
+  const note = lg === "nfl" ? `every line in this report's odds pull · ODIN = engine probability for that line${(lastData.nfl && lastData.nfl.report) ? " · " + pt(lastData.nfl.report.odds_snapshot_at, false) : ""}`
+    : "consensus line · best real book price · ODIN = engine final probability";
+  return `<div class="box builder" style="grid-column:1/-1"><h4>Build a bet <small style="letter-spacing:0;text-transform:none;color:var(--dim)">${esc(note)}</small></h4>${body}</div>`;
 }
 function renderNFL(d) {
   const bets = d.bets || [], leans = d.leans || [];
@@ -184,7 +210,9 @@ function renderNFL(d) {
   const c = d.calibration || {};
   $("#method").innerHTML = `<b>Where these numbers come from.</b> ${esc(d.source)} · model ${esc(d.report.model_version)} · ${Number(d.report.simulations_per_game).toLocaleString()} simulations per game · learning ${d.report.learning_applied ? "applied" : "not applied"}.
     Calibration: ${esc(c.authoritative_field)} → validated for <b>${esc((c.validated_markets || []).join(", ") || "none")}</b>; cross-checked against the engine's active policy ${esc((c.db_active_policy || {}).policy_id || "—")} (${c.cross_check_ok ? "match" : "MISMATCH"}). Totals and parlays are not calibrated, so they never appear as bets.
-    Proven-disagreement rule: ${esc((d.evidence.buckets || []).filter((b) => b.proven).map((b) => `${b.market} ${b.live_label} (${b.live_record || "n=" + b.live_n}, ROI ${spct(b.live_roi)})`).join("; "))}. Small samples; not a guarantee.
+    Proven-disagreement rule${d.evidence.version ? ` (evidence v${esc(d.evidence.version)}${d.evidence.history_span ? ", " + esc(d.evidence.history_span) : ""}, generated ${pt(d.evidence.generated_at)})` : ""}: ${(() => { const P = (d.evidence.buckets || []).filter((b) => b.proven);
+      return P.length ? esc(P.map((b) => `${b.market} ${b.live_label} (${b.hist_n != null ? `history n=${b.hist_n} ROI ${spct(b.hist_roi)}; ` : ""}2026 ${b.live_record || "n=" + b.live_n}, ROI ${spct(b.live_roi)})`).join("; ")) + ". Not a guarantee."
+        : "<b>no disagreement bucket is proven right now</b>, so no pick can clear every check."; })()}
     Stakes: ${esc(d.bankroll.stake_function || "unavailable")} with quarter Kelly, ${pct((d.bankroll.config || {}).max_bet_percent, 0)} cap, ${money((d.bankroll.config || {}).unit_size)} unit. Recommendations only.`;
   const fresh = d.freshness || {};
   setPulse(!fresh.stale, `Week ${d.report.week} · report ${pt(d.report.generated_at_utc, false)} · odds ${pt(d.report.odds_snapshot_at, false)} (${ago(d.report.odds_snapshot_at)}) · next cycle ${shortSys((d.schedule || {}).next_trigger)}`);
@@ -206,9 +234,12 @@ function nbaLean(l) {
     <div class="why">${esc(l.matchup)} · ${pt(l.commence_time)} · <span class="fail">✕ ${esc(l.status)}</span>: ${esc(l.reason)}</div></div>
     <div class="ln">${(() => { const flip = l.side === "AWAY" || l.side === "UNDER"; const f = (x) => x == null ? null : (flip ? 100 - x : x);
       const lab = l.market === "moneyline" ? `${sideTeam} win` : l.market === "spread" ? `${sideTeam} cover` : (l.side === "OVER" ? "over" : "under");
-      return `${esc(lab)} · model <b data-f="lmodel" data-v="${f(l.probs.model)}">${pctRaw(f(l.probs.model))}</b> · market <b data-f="lmkt" data-v="${f(l.probs.market)}">${pctRaw(f(l.probs.market))}</b>`; })()} · engine EV <b data-f="ev" data-v="${ev}">${ev >= 0 ? "+" : ""}${ev}%</b> · stake <b>${money(l.stake)}</b></div></div>`;
+      return `${esc(lab)} · model <b data-f="lmodel" data-v="${f(l.probs.model)}">${pctRaw(f(l.probs.model))}</b> · market <b data-f="lmkt" data-v="${f(l.probs.market)}">${pctRaw(f(l.probs.market))}</b>`; })()} · engine EV <b data-f="ev" data-v="${ev}">${ev >= 0 ? "+" : ""}${ev}%</b> · stake <b>${money(l.stake)}</b>${l.started ? "" : acts(l.leg_key)}</div></div>`;
 }
 function nbaGame(g, d) {
+  if (g.priced === false) return `<div class="game skipped" data-game="${esc(g.event_id)}"><div class="grow static">
+    <div class="teams">${teamLogo("nba", g.away.logo)}${teamLogo("nba", g.home.logo)}<div class="names"><b>${esc(g.away.abbr)} @ ${esc(g.home.abbr)}</b><span>${pt(g.commence_time)}</span></div></div>
+    <div class="cell" data-f="skip"><span class="k">Engine</span><span class="v">${g.completed ? "Final" : "Not priced"}</span><span class="sm">${esc(String(g.skip_reason || "").replace(/_/g, " "))}</span></div></div></div>`;
   const m = g.markets, sp = m.spread, ml = m.moneyline, to = m.total, pj = g.projection || {};
   const hp = ml.probs.final != null ? ml.probs.final / 100 : null;
   const tags = (Object.values(m).some((x) => x.pick && x.pick !== "PASS") ? '<span class="tag lean">LEAN</span>' : "") + (g.started ? '<span class="tag live">TIPPED OFF</span>' : "");
@@ -233,7 +264,7 @@ function nbaDetail(g, d) {
   const best = (x, a, b) => [x.best_a ? `${a} ${am(x.best_a.odds)} ${bookChip(x.best_a.book_info)}` : "", x.best_b ? `${b} ${am(x.best_b.odds)} ${bookChip(x.best_b.book_info)}` : ""].filter(Boolean).join("<br>");
   const inj = (side) => { const L = (g.injuries || {})[side] || []; const t = g[side]; return `<div class="inj"><b>${esc(t.abbr)}</b><br>${L.length ? L.map((r) => `<span class="st ${esc(r.status)}">${esc(r.status)}</span>${esc(r.player)} <span style="color:var(--dim)">${esc(r.tier || "")} · ${esc(r.source || "")}</span>`).join("<br>") : '<span style="color:var(--dim)">No injuries listed</span>'}</div>`; };
   const news = [...new Set([...((g.news || {}).away || []), ...((g.news || {}).home || [])])];
-  return `<div class="dgrid">
+  return `<div class="dgrid">${builder(g.legs, "nba", g)}
     <div class="box" style="grid-column:1/-1"><h4>Model vs market <small style="letter-spacing:0;text-transform:none;color:var(--dim)">final = what the engine prices with; market weight 1.0 until the model earns a gate</small></h4>
       <table class="vs"><tr><th>Market</th><th>Model</th><th>Market</th><th>Final</th><th>Engine</th></tr>${rows}</table></div>
     <div class="box"><h4>Projection inputs</h4><div class="kv"><span>Projected</span><span>${esc(g.away.abbr)} ${num(pj.away_score)} – ${num(pj.home_score)} ${esc(g.home.abbr)}</span><span>Pace</span><span>${num(pj.pace)}</span>
@@ -282,7 +313,7 @@ function renderStatus(src, stale, refresh, running) {
 }
 $("#statusRow").addEventListener("click", () => { const s = $("#status"); s.classList.toggle("open"); $("#statusRow").setAttribute("aria-expanded", s.classList.contains("open")); });
 document.addEventListener("click", (e) => {
-  const b = e.target.closest(".grow"); if (!b) return;
+  const b = e.target.closest(".grow"); if (!b || b.classList.contains("static")) return;
   const g = b.closest(".game"); const id = g.dataset.game;
   if (openGames.has(id)) openGames.delete(id); else openGames.add(id);
   g.classList.toggle("open"); b.setAttribute("aria-expanded", g.classList.contains("open"));
@@ -306,10 +337,13 @@ async function load(showSkeleton) {
     if (!d.ok) throw new Error(d.error || `HTTP ${r.status}`);
     lastData[want] = d;
     if (openParam) { const ids = want === "nfl" ? d.games.map((g) => g.game_id) : d.games.map((g) => String(g.event_id));
-      (openParam === "all" ? ids : openParam.split(",")).forEach((i) => openGames.add(i)); openParam = null; }
+      (openParam === "all" ? ids : openParam.split(",")).forEach((i) => openGames.add(i));
+      if (openParam !== "all" && !openParam.includes(",") && qs.get("scroll") !== "0") scrollTo = openParam; openParam = null; }
     document.body.dataset.sport = want; document.body.dataset.loaded = "1";
     if (want === "nfl") renderNFL(d); else renderNBA(d);
+    if (scrollTo) { const el = document.querySelector(`.game[data-game="${CSS.escape(scrollTo)}"]`); scrollTo = null; if (el) requestAnimationFrame(() => el.scrollIntoView({ block: "start" })); }
     countUp(document.body);
+    window.dispatchEvent(new CustomEvent("odin:data", { detail: { sport: want, data: d } }));
   } catch (err) {
     $("#bets").innerHTML = `<div class="err"><b>Can't read the ${want.toUpperCase()} engine right now.</b><br>${esc(err.message)}<br>Nothing is shown rather than showing old or made-up numbers. Retrying in a minute.</div>`;
     $("#slate").innerHTML = ""; $("#leans").innerHTML = ""; setPulse(false, `${want.toUpperCase()} engine unreachable`);

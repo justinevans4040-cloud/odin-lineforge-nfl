@@ -190,6 +190,10 @@ def verify_nba():
         if not gid or gid not in games:
             continue
         seen.add(gid)
+        if not games[gid].get("report"):
+            if f == "skip":
+                check(games[gid].get("skip_reason", "").replace("_", " ") in t, f"nba {gid} skipped game shows engine skip reason: {t}")
+            continue
         r = games[gid]["report"]
         if f == "mspread":
             check(f"{sline(r['spread']['line'])} {am(r['spread']['odds']['home'])}" in t, f"nba {gid} spread {t}")
@@ -204,7 +208,7 @@ def verify_nba():
             check(f"{100 - hw:.1f}%" in t and f"{hw:.1f}%" in t, f"nba {gid} winp {t}")
     check(seen == set(games), f"NBA games missing: {set(games) - seen}")
     leans = [it for it in p.items if it["ctx"].get("data-nba") and it["a"]["data-f"] == "ev"]
-    exp_leans = [(str(g["event_id"]), m) for g in pk["games"] for m in ("spread", "total", "moneyline") if (g["report"].get(m) or {}).get("pick") not in (None, "PASS")]
+    exp_leans = [(str(g["event_id"]), m) for g in pk["games"] for m in ("spread", "total", "moneyline") if ((g.get("report") or {}).get(m) or {}).get("pick") not in (None, "PASS")]
     check(len(leans) == len(exp_leans), f"NBA leans on screen {len(leans)} vs engine {len(exp_leans)}")
     for it in leans:
         eid, m = it["ctx"]["data-nba"].split("|"); r = games[eid]["report"][m]

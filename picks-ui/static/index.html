@@ -48,6 +48,20 @@
   <div class="status-detail" id="statusDetail"></div>
 </footer>
 <canvas id="fx" aria-hidden="true"></canvas>
+<div class="fabs">
+  <button id="calcFab" class="fab calcfab" aria-label="Open betting calculator"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="3" width="14" height="18" rx="3"/><path d="M8 7h8M8 11h2M12 11h2M16 11h0M8 15h2M12 15h2M8 18h2M12 18h4"/></svg><span>Calculator</span></button>
+  <button id="slipFab" class="fab slipfab" aria-label="Open parlay slip"><b id="slipCount">0</b><span id="slipFabTxt">Parlay</span></button>
+</div>
+<aside id="slip" class="slip" aria-label="Parlay slip">
+  <header class="slip-h"><div><b>Parlay slip</b><small>best real price per leg</small></div><button id="slipClose" class="ic" aria-label="Close slip">×</button></header>
+  <div id="slipBody" class="slip-b"></div>
+</aside>
+<div id="calc" class="calc" role="dialog" aria-modal="true" aria-label="Betting calculator">
+  <div class="calc-card"><header class="calc-h"><b>Betting calculator</b><button id="calcClose" class="ic" aria-label="Close calculator">×</button></header><div id="calcBody"></div></div>
+</div>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<script src="/odinmath.js"></script>
 <script src="/app.js"></script>
+<script src="/bet.js"></script>
 </body>
 </html>

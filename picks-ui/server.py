@@ -66,6 +66,15 @@ try:
     from odin_nfl.live import select_kickoff_weather  # type: ignore
 except Exception:
     select_kickoff_weather = None
+try:
+    # Engine's own parlay math: exact same-game joint from stored simulation samples,
+    # independent product across games. Pure function; we feed it rows read read-only.
+    from odin_nfl.custom_parlay import _quote_rows as engine_quote_rows, fair_american as engine_fair_american  # type: ignore
+except Exception as exc:
+    engine_quote_rows = engine_fair_american = None
+    _PARLAY_IMPORT_ERROR = str(exc)
+else:
+    _PARLAY_IMPORT_ERROR = None
 
 _lock = threading.Lock()
 _cache: dict = {}
@@ -234,20 +243,36 @@ def _market_home_margin(game: dict, pick: dict):
 
 
 def _bucket(evid: dict, game: dict, pick: dict):
-    em = (game.get("forecast") or {}).get("expected_margin")
-    mm = _market_home_margin(game, pick)
-    if em is None or mm is None:
-        return False, None, "no ODIN margin or market spread to size the disagreement"
-    gap = abs(float(em) - mm)
-    for b in evid.get("buckets") or []:
-        if b.get("market") != pick.get("market_type"):
-            continue
+    """Which disagreement bucket of the evidence file this pick falls in. Evidence v2 measures totals by the
+    totals disagreement (gap_measure='total'); margins (spreads, h2h) by the home-margin disagreement."""
+    fc = game.get("forecast") or {}
+    buckets = [b for b in evid.get("buckets") or [] if b.get("market") == pick.get("market_type")]
+    measure = (buckets[0].get("gap_measure") if buckets else None) or "margin"
+    if measure == "total":
+        et = fc.get("expected_total")
+        mt = pick.get("line") if pick.get("market_type") == "totals" and pick.get("line") is not None else \
+            ((((game.get("market") or {}).get("totals") or {}).get("Over")) or {}).get("line")
+        if et is None or mt is None:
+            return False, None, "no ODIN total or market total to size the disagreement"
+        gap, unit = abs(float(et) - float(mt)), "total"
+    else:
+        em = fc.get("expected_margin")
+        mm = _market_home_margin(game, pick)
+        if em is None or mm is None:
+            return False, None, "no ODIN margin or market spread to size the disagreement"
+        gap, unit = abs(float(em) - mm), "margin"
+    for b in buckets:
         hi = b.get("gap_max")
         if float(b.get("gap_min") or 0) <= gap and (hi is None or gap < float(hi)):
             rec = f"{b['live_record']} " if b.get("live_record") else ""
-            return bool(b.get("proven")), gap, (f"{gap:.2f}-pt disagreement is in bucket {b.get('live_label')}: 2026 {rec}n={b.get('live_n')}, "
-                                                 f"ROI {float(b.get('live_roi') or 0):+.1%}" + ("" if b.get("proven") else " (not proven)"))
-    return False, gap, f"{gap:.2f}-pt disagreement: no study evidence for {pick.get('market_type')}"
+            live = f"2026 {rec}n={b.get('live_n')}, ROI {float(b.get('live_roi') or 0):+.1%}"
+            if b.get("hist_n") is not None:
+                hist = f"2006-2025 walk-forward n={b.get('hist_n')}, ROI {float(b.get('hist_roi') or 0):+.1%}" + \
+                       (f" (95% CI {b['hist_roi_ci'][0]:+.1%} to {b['hist_roi_ci'][1]:+.1%})" if b.get("hist_roi_ci") else "")
+                live = f"{hist}; {live}"
+            return bool(b.get("proven")), gap, (f"{gap:.2f}-pt {unit} disagreement is in bucket {b.get('live_label')}: {live}"
+                                                 + ("" if b.get("proven") else " (not proven)"))
+    return False, gap, f"{gap:.2f}-pt {unit} disagreement: no study evidence for {pick.get('market_type')}"
 
 
 def _venues() -> dict:
@@ -395,7 +420,7 @@ def build_nfl() -> dict:
             for mt in books.values():
                 for sel in mt.values():
                     sel.sort(key=lambda x: (x["line"] if x["line"] is not None else 0, -(x["price"] if x["price"] > 0 else -10000 / x["price"])))
-            fc = con.execute("SELECT contributions_json, created_at FROM core_forecasts WHERE game_id=? AND created_at<=? ORDER BY created_at DESC LIMIT 1",
+            fc = con.execute("SELECT forecast_id, model_version, contributions_json, created_at FROM core_forecasts WHERE game_id=? AND created_at<=? ORDER BY created_at DESC LIMIT 1",
                              (gid, iso(utc(report.get("generated_at_utc"))))).fetchone()
             factors = []
             if fc:
@@ -437,7 +462,8 @@ def build_nfl() -> dict:
                         "push_probability": p.get("push_probability"), "odin_fair_american": p.get("odin_fair_american"),
                         "edge": p.get("edge"), "ev": p.get("ev"), "tier": p.get("tier"), "decision_id": p.get("decision_id"),
                         "gap_points": gap, "gates": gates, "cleared": all(x["ok"] for x in gates),
-                        "stake": stake, "full_kelly": full_k}
+                        "stake": stake, "full_kelly": full_k,
+                        "leg_key": f"nfl|{gid}|{p.get('market_type')}|{p.get('selection')}|{p.get('line')}"}
                 picks.append(item)
                 (bets if item["cleared"] else leans).append(item)
             sg = sched_rows.get(gid) or {}
@@ -456,6 +482,7 @@ def build_nfl() -> dict:
                          "evidence_count": sc.get("evidence_count"), "home_headlines": sc.get("home_evidence_headlines") or [],
                          "away_headlines": sc.get("away_evidence_headlines") or []},
                 "weather": weather.get(gid),
+                "legs": _nfl_legs(con, g, fc, model_version, cats, started, bool(fresh.get("stale"))),
             })
         rank = lambda x: (-(x["ev"] or 0))
         bets.sort(key=rank)
@@ -476,11 +503,131 @@ def build_nfl() -> dict:
         "bankroll": {"config": {k: v for k, v in (cfg or {}).items() if k != "source"} if isinstance(cfg, dict) else None,
                      "current": bankroll, "stake_function": "odin_nfl.bet_ledger.kelly_stake" if kelly_stake else None,
                      "import_error": _LEDGER_IMPORT_ERROR},
-        "evidence": {"rule": evid.get("rule"), "buckets": [{k: b.get(k) for k in ("market", "gap_min", "gap_max", "live_label", "live_n", "live_roi", "live_record", "proven")}
+        "evidence": {"rule": evid.get("rule"), "version": evid.get("version"), "history_span": evid.get("history_span"),
+                     "buckets": [{k: b.get(k) for k in ("market", "gap_min", "gap_max", "gap_measure", "live_label", "live_n", "live_roi", "live_record",
+                                                        "hist_n", "hist_roi", "hist_roi_ci", "hist_record", "proven", "reason")}
                                                           for b in evid.get("buckets") or []], "generated_at": evid.get("generated_at")},
         "bets": bets, "leans": leans, "games": games, "sources": sources,
+        "book_index": {b[0]: book_info(b[0]) for gm in games for l in gm["legs"] for b in l["books"]},
         "lock_picks": report.get("lock_picks"),
+        "parlay_policy": {"calibration_status": sorted({str(v.get("calibration_status")) for v in (report.get("parlays") or {}).values() if isinstance(v, dict)}),
+                          "dependence_method": sorted({str(v.get("dependence_method")) for v in (report.get("parlays") or {}).values() if isinstance(v, dict)}),
+                          "executable_bookmaker_odds_verified": sorted({bool(v.get("executable_bookmaker_odds_verified")) for v in (report.get("parlays") or {}).values() if isinstance(v, dict)}),
+                          "engine_parlay_function": "odin_nfl.custom_parlay" if engine_quote_rows else None, "import_error": _PARLAY_IMPORT_ERROR},
     }
+
+
+def _dec(price) -> float:
+    price = int(price)
+    return 1.0 + (price / 100.0 if price > 0 else 100.0 / -price)
+
+
+def _nfl_legs(con, g, fc, model_version, cats, started, stale) -> list:
+    """Every market/line the engine priced for this game's published forecast, one leg per
+    (market, selection, line), with every book's real price and the engine's own decision per quote."""
+    if not fc:
+        return []
+    rows = con.execute(
+        "SELECT md.decision_id, md.fair_probability, md.market_probability, md.edge, md.ev, md.tier, "
+        "mq.market_type, mq.selection, mq.line, mq.sportsbook, mq.price_american, mq.observed_at "
+        "FROM market_decisions md JOIN market_quotes mq ON mq.quote_id=md.quote_id WHERE md.forecast_id=?",
+        (fc["forecast_id"],)).fetchall()
+    gid, home, away = g["game_id"], g.get("home"), g.get("away")
+    by_book = {(r["sportsbook"], r["market_type"], r["selection"], r["line"]): r for r in rows}
+    groups = defaultdict(list)
+    for r in rows:
+        groups[(r["market_type"], r["selection"], r["line"])].append(r)
+    cons = {}
+    for mt, cells in (g.get("market") or {}).items():
+        for sel, c in (cells or {}).items():
+            cons[(mt, sel)] = c.get("line")
+
+    def opp(mt, sel, line):
+        if mt == "h2h":
+            return (away if sel == home else home), None
+        if mt == "spreads":
+            return (away if sel == home else home), (-line if line is not None else None)
+        return ("Under" if str(sel).lower() == "over" else "Over"), line
+
+    legs = []
+    for (mt, sel, line), rs in groups.items():
+        rs.sort(key=lambda r: (-_dec(r["price_american"]), r["sportsbook"]))
+        best = rs[0]
+        p = float(best["fair_probability"])
+        # The engine's EV per $1 is p*decimal + push - 1, so its push probability is recovered exactly.
+        push = max(0.0, 1.0 + float(best["ev"]) - p * _dec(best["price_american"]))
+        if push < 1e-9:
+            push = 0.0
+        osel, oline = opp(mt, sel, line)
+        o = by_book.get((best["sportsbook"], mt, osel, oline))
+        try:
+            fair_am = engine_fair_american(p, push) if engine_fair_american else None
+        except ValueError:
+            fair_am = None
+        is_cons = (mt, sel) in cons and (cons[(mt, sel)] == line)
+        legs.append({
+            "id": f"nfl:{best['decision_id']}", "key": f"nfl|{gid}|{mt}|{sel}|{line}", "sport": "nfl", "game_id": gid,
+            "away": away, "home": home, "kickoff_at_utc": g.get("kickoff_at_utc"), "market": mt, "selection": sel, "line": line,
+            "price": best["price_american"], "book": book_info(best["sportsbook"]), "decision_id": best["decision_id"],
+            "odin_p": p, "push": push, "market_p": best["market_probability"], "edge": best["edge"], "ev": best["ev"],
+            "tier": best["tier"], "fair_american": fair_am, "calibrated": mt in cats, "consensus": is_cons,
+            "opp": {"selection": osel, "line": oline, "price": o["price_american"], "book": book_info(o["sportsbook"])} if o else None,
+            # compact: [sportsbook id, American price, engine market probability, engine EV]; names in payload["book_index"]
+            "books": [[r["sportsbook"], r["price_american"], r["market_probability"], r["ev"]] for r in rs],
+            "model_current": fc["model_version"] == model_version, "started": started, "stale": stale,
+        })
+    order = {"h2h": 0, "spreads": 1, "totals": 2}
+    legs.sort(key=lambda x: (order.get(x["market"], 9), not x["consensus"], str(x["selection"]) != str(away) and x["market"] != "totals",
+                             str(x["selection"]), x["line"] if x["line"] is not None else 0))
+    return legs
+
+
+def nfl_parlay(ids: list) -> dict:
+    """ODIN's simulation-based joint for the NFL legs on a slip (engine custom_parlay math), per game and overall."""
+    if engine_quote_rows is None:
+        return {"ok": False, "error": f"engine parlay function unavailable: {_PARLAY_IMPORT_ERROR}"}
+    ids = [i for i in ids if i]
+    if not 1 <= len(ids) <= 12 or len(set(ids)) != len(ids):
+        return {"ok": False, "error": "need 1-12 distinct legs"}
+    current = {l["decision_id"] for gm in (cached("nfl", build_nfl).get("games") or []) for l in gm.get("legs") or []}
+    if any(i not in current for i in ids):
+        return {"ok": False, "error": "one or more legs are not in the current published engine cycle; refresh the slip"}
+    key = "parlay:" + ",".join(sorted(ids))
+    with _lock:
+        hit = _cache.get(key)
+        if hit and time.time() - hit[0] < 600:
+            return hit[1]
+    con = ro_db(NFL_DB)
+    try:
+        ph = ",".join("?" for _ in ids)
+        rows = con.execute(
+            f"SELECT md.decision_id, md.forecast_id, md.fair_probability, mq.game_id, mq.market_type, mq.selection, mq.line, "
+            f"g.home_team, g.away_team, cf.simulation_json FROM market_decisions md JOIN market_quotes mq ON mq.quote_id=md.quote_id "
+            f"JOIN games g ON g.game_id=mq.game_id JOIN core_forecasts cf ON cf.forecast_id=md.forecast_id WHERE md.decision_id IN ({ph})", ids).fetchall()
+    finally:
+        con.close()
+    rows = [dict(r) for r in rows]
+    by_game = defaultdict(list)
+    for r in rows:
+        by_game[r["game_id"]].append(r)
+    games = {}
+    for gid, rs in by_game.items():
+        try:
+            q = engine_quote_rows(rs)
+            games[gid] = {"ok": True, "legs": [r["decision_id"] for r in rs], "joint_probability": q["joint_probability"],
+                          "push_probability": q["push_probability"], "fair_american": q["fair_american"]}
+        except ValueError as exc:
+            games[gid] = {"ok": False, "legs": [r["decision_id"] for r in rs], "error": str(exc)}
+    out = {"ok": True, "method": "engine odin_nfl.custom_parlay: exact same-game joint from the stored simulation samples (uncalibrated), "
+                                 "independent product across games", "games": games, "computed_at": iso(now())}
+    try:
+        q = engine_quote_rows(rows)
+        out["overall"] = {k: q[k] for k in ("joint_probability", "push_probability", "fair_american", "dependence_method", "leg_count")}
+    except ValueError as exc:
+        out["overall"] = {"error": str(exc)}
+    with _lock:
+        _cache[key] = (time.time(), out)
+    return out
 
 
 def _nfl_sources(con, report, board, smart, fresh) -> list:
@@ -578,6 +725,53 @@ def _nba_refresh_if_stale(as_of) -> dict:
     return res
 
 
+def _nba_legs(g, rep, markets, away_ab, home_ab, started, stale) -> list:
+    """Both sides of each NBA market at the engine's consensus line, priced at the best real book price.
+    ODIN probability is the engine's final probability for that side."""
+    out = []
+    eid = g.get("event_id")
+    for m in ("moneyline", "spread", "total"):
+        r = rep.get(m) or {}
+        mk = markets.get(m) or {}
+        odds = r.get("odds") or {}
+        if m == "spread":
+            fin = (r.get("home_cover_pct") or {}).get("final")
+            mkt = (r.get("home_cover_pct") or {}).get("market_no_vig")
+            mdl = (r.get("home_cover_pct") or {}).get("ratings_model")
+            push = (r.get("push_pct") or 0) / 100.0
+            sides = [("HOME", home_ab, r.get("line"), odds.get("home"), mk.get("best_a"), fin, mkt, mdl),
+                     ("AWAY", away_ab, -r["line"] if r.get("line") is not None else None, odds.get("away"), mk.get("best_b"),
+                      None if fin is None else 100 - fin - push * 100, None if mkt is None else 100 - mkt - push * 100,
+                      None if mdl is None else 100 - mdl - push * 100)]
+        elif m == "total":
+            push = max(0.0, 1 - ((r.get("over_pct") or 0) + (r.get("under_pct") or 0)) / 100.0) if r.get("over_pct") is not None else 0.0
+            push = 0.0 if push < 1e-6 else push
+            sides = [("OVER", "Over", r.get("line"), odds.get("over"), mk.get("best_a"), r.get("over_pct"), r.get("market_over_pct"), r.get("model_over_pct")),
+                     ("UNDER", "Under", r.get("line"), odds.get("under"), mk.get("best_b"), r.get("under_pct"),
+                      None if r.get("market_over_pct") is None else 100 - r["market_over_pct"] - push * 100,
+                      None if r.get("model_over_pct") is None else 100 - r["model_over_pct"] - push * 100)]
+        else:
+            push = 0.0
+            h, mh, mo = r.get("home_win_pct"), r.get("market_home_win_pct"), r.get("model_home_win_pct")
+            sides = [("HOME", home_ab, None, odds.get("home"), mk.get("best_a"), h, mh, mo),
+                     ("AWAY", away_ab, None, odds.get("away"), mk.get("best_b"), None if h is None else 100 - h,
+                      None if mh is None else 100 - mh, None if mo is None else 100 - mo)]
+        for i, (side, sel, line, price, best, fin, mkt, mdl) in enumerate(sides):
+            if price is None or fin is None:
+                continue
+            o = sides[1 - i]
+            out.append({"id": f"nba:{eid}:{m}:{side}", "key": f"nba|{eid}|{m}|{side}|{line}", "sport": "nba", "game_id": str(eid),
+                        "away": away_ab, "home": home_ab, "kickoff_at_utc": g.get("commence_time"), "market": m, "side": side, "selection": sel,
+                        "line": line, "price": price, "book": (best or {}).get("book_info"),
+                        "book_price_matches": bool(best and best.get("odds") == price),
+                        "odin_p": fin / 100.0, "push": push, "market_p": None if mkt is None else mkt / 100.0,
+                        "model_p": None if mdl is None else mdl / 100.0, "ev": None if (r.get("ev_pct") or {}).get(side) is None else r["ev_pct"][side] / 100.0,
+                        "market_source": r.get("market_source"), "status": r.get("status") or ("NOT_ACTIONABLE" if not r.get("actionable") else "ACTIONABLE"),
+                        "pick": r.get("pick"), "opp": {"selection": o[1], "line": o[2], "price": o[3], "book": (o[4] or {}).get("book_info")},
+                        "started": started, "stale": stale})
+    return out
+
+
 def build_nba() -> dict:
     ppath, picks = _nba_latest("picks", "picks")
     spath, slate = _nba_latest("slate", "research")
@@ -626,8 +820,10 @@ def build_nba() -> dict:
                               "probs": markets[m]["probs"], "status": r.get("status") or ("NOT_ACTIONABLE" if not r.get("actionable") else "ACTIONABLE"),
                               "reason": r.get("gate_reason") or ((gates.get("gates") or {}).get(m) or {}).get("reason"),
                               "commence_time": g.get("commence_time"), "started": bool(start and start <= t_now)})
-        games.append({"event_id": g.get("event_id"), "matchup": g.get("matchup"), "commence_time": g.get("commence_time"),
+        legs = _nba_legs(g, rep, markets, away_ab, home_ab, bool(start and start <= t_now), bool(fresh.get("stale")))
+        games.append({"legs": legs, "event_id": g.get("event_id"), "matchup": g.get("matchup"), "commence_time": g.get("commence_time"),
                       "started": bool(start and start <= t_now), "completed": ev.get("completed"),
+                      "priced": bool(rep), "skip_reason": None if rep else (g.get("skip_reason") or "not priced by the engine"),
                       "home": {**(ev.get("home") or {}), "logo": NBA_ABBR_ESPN.get(home_ab, (home_ab or "").lower()),
                                **{k: (gm.get("home_team") or {}).get(k) for k in ("net_rtg", "off_rtg", "def_rtg", "pace")}},
                       "away": {**(ev.get("away") or {}), "logo": NBA_ABBR_ESPN.get(away_ab, (away_ab or "").lower()),
@@ -638,6 +834,9 @@ def build_nba() -> dict:
                       "travel": {"home": gm.get("home_travel_miles"), "away": gm.get("away_travel_miles")},
                       "injuries": {"home": gm.get("home_injuries"), "away": gm.get("away_injuries")},
                       "news": {"home": gm.get("home_news"), "away": gm.get("away_news")}})
+    lk = {(l["game_id"], l["market"], l["side"]): l["key"] for gm in games for l in gm["legs"]}
+    for ln in leans:
+        ln["leg_key"] = lk.get((str(ln["event_id"]), ln["market"], ln["side"]))
     leans.sort(key=lambda x: (x["started"], -max((x.get("ev_pct") or {}).values() or [0])))
     refresh_log = (slate or {}).get("refresh_log") or []
     srcs = []
@@ -700,7 +899,18 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _json(self, obj, code=HTTPStatus.OK):
-        self._send(json.dumps(obj, default=str, allow_nan=False).encode(), "application/json", code)
+        body = json.dumps(obj, default=str, allow_nan=False).encode()
+        if len(body) > 2048 and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+            import gzip
+            body = gzip.compress(body, 5)
+            self.send_response(code)
+            for k, v in (("Content-Type", "application/json"), ("Content-Encoding", "gzip"), ("Vary", "Accept-Encoding"), ("Cache-Control", "no-store"),
+                         ("Content-Length", str(len(body))), ("X-Content-Type-Options", "nosniff")):
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self._send(body, "application/json", code)
 
     def do_GET(self):  # noqa: N802
         if not self._allowed():
@@ -711,6 +921,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(cached("nfl", build_nfl))
             if path == "/api/nba":
                 return self._json(cached("nba", build_nba))
+            if path == "/api/nfl/parlay":
+                from urllib.parse import parse_qs
+                ids = (parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "").get("ids") or [""])[0].split(",")
+                res = nfl_parlay(ids)
+                return self._json(res, HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST)
             if path == "/health":
                 return self._json({"ok": True})
         except Exception as exc:
