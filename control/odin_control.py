@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict, deque
+from contextlib import closing
 from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -323,11 +324,90 @@ def _published_singles(report: dict) -> list[dict]:
     ))
 
 
+
+def _research_singles(report: dict, performance: dict | None = None) -> list[dict]:
+    """The research slate includes every genuine forecast even after kickoff."""
+    from datetime import datetime, timezone
+
+    current = _published_singles(report)
+    current_ids = {str(p.get("game_id")) for p in (report.get("model_picks") or [])}
+    historical = [
+        p for p in (report.get("slate_model_picks") or [])
+        if isinstance(p, dict) and str(p.get("game_id")) not in current_ids
+    ]
+    source = {str(p["game_id"]): p for p in historical}
+    archive = _published_singles({"model_picks": historical})
+    fixture = {
+        str(g["game_id"]): g for g in (report.get("slate_games") or [])
+        if isinstance(g, dict) and g.get("game_id")
+    }
+    research_grades = {}
+    for weekly in (performance or {}).get("weekly", []) or []:
+        for game in weekly.get("games", []) or []:
+            if isinstance(game, dict) and game.get("game_id"):
+                research_grades[str(game["game_id"])] = game
+    result = []
+    for item in current + archive:
+        gid = str(item.get("game_id") or "")
+        fixture_row = fixture.get(gid) or {}
+        t = fixture_row.get("kickoff_at_utc")
+        try:
+            kickoff = datetime.fromisoformat(str(t).replace("Z", "+00:00"))
+            upcoming = bool(kickoff.tzinfo is not None and kickoff > datetime.now(timezone.utc))
+        except (ValueError, TypeError, OverflowError):
+            upcoming = False
+        original = source.get(gid) or {}
+        actual = research_grades.get(gid) or {}
+        actual_grade = actual.get("grade")
+        selection = str(item.get("selection") or "")
+        # Apply the independent, verified final to THIS frozen winner selection.
+        if item.get("pick_type") == "Moneyline" and actual_grade in {"WIN","LOSS","PUSH"}:
+            winner = actual.get("outcome")
+            research_grade = ("PUSH" if winner is None
+                              else "WIN" if selection == str(winner) else "LOSS")
+        elif item.get("pick_type") == "Moneyline":
+            research_grade = "PENDING" if actual_grade == "PENDING" else None
+        else:
+            research_grade = None
+        result.append({
+            **item,
+            "research_grade": research_grade,
+            "research_final_away": actual.get("final_away"),
+            "research_final_home": actual.get("final_home"),
+            "kickoff_at_utc": t,
+            "prediction_generated_at_utc": original.get("prediction_generated_at_utc",
+                                                        report.get("generated_at_utc")),
+            "prediction_model_version": original.get("prediction_model_version",
+                                                     report.get("model_version")),
+            "forecast_status": "UPCOMING" if upcoming else "ARCHIVED_PREGAME",
+            "research_only": not upcoming,
+        })
+    present = {str(row.get("game_id")) for row in result}
+    for gid, item in fixture.items():
+        if gid in present:
+            continue
+        result.append({
+            "game_id": gid, "home": item.get("home"), "away": item.get("away"),
+            "selection": "No recorded pregame forecast",
+            "pick_type": "No recorded pregame forecast",
+            "forecast_status": "MISSING_PREGAME_FORECAST",
+            "research_only": True, "kickoff_at_utc": item.get("kickoff_at_utc"),
+        })
+    return sorted(result, key=lambda x: (
+        str(x.get("kickoff_at_utc") or ""),
+        str(x.get("game_id") or ""),
+        0 if str(x.get("pick_id") or "").startswith("model:") else 1,
+        {"Moneyline": 0, "Spread": 1, "Over/Under": 2}.get(x.get("pick_type"), 9),
+    ))
+
+
 def _active_learning_version() -> str | None:
     database = ODIN_ROOT / "data" / "odin_nfl.sqlite3"
     try:
         # The read-only control sandbox cannot write WAL sidecars.
-        with sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro&immutable=1", uri=True, timeout=1) as con:
+        # closing(): "with sqlite3.connect() as con" only ends the transaction; it never closes the
+        # connection, which leaked one fd per /api/status call until the 128-fd sandbox limit was hit.
+        with closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro&immutable=1", uri=True, timeout=1)) as con:
             row = con.execute(
                 "SELECT version FROM model_versions WHERE status='active' "
                 "AND model_type='adaptive_factor' ORDER BY created_at DESC LIMIT 1"
@@ -343,13 +423,18 @@ def _published_performance() -> dict:
         return {}
     try:
         data=json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data,dict) or data.get("kind")!="ODIN_ENGINE_VERIFIED_PREGAME_PICK_LEDGER":
+        if not isinstance(data,dict) or data.get("kind")!="ODIN_PREGAME_SCORECARD_V2":
             return {}
         return {
             key:data.get(key) for key in (
                 "generated_at_utc","kind","grades","categories",
                 "total_wins","total_losses","overall_win_percentage",
                 "betting_optimizer_active","performance_scope","weekly",
+                "recorded_count","total_pushes","total_pending",
+                "archived_forecast_revisions","excluded","historic_archive",
+                "no_verified_placed_bets","game_accuracy_source",
+                "accuracy_kind","core_forecast_count","scheduled_game_count",
+                "missing_eligible_forecasts","published_winner_record",
             )
         }
     except (ValueError,OSError,json.JSONDecodeError):
@@ -486,8 +571,9 @@ def snapshot() -> dict:
     current_learning = _active_learning_version()
     report_learning = report.get("learning_version") if report.get("learning_applied") else None
     stale_model = bool(report) and current_learning != report_learning
-    singles = [] if stale_model else _published_singles(report)
-    raw_parlays = {} if stale_model else (report.get("parlays") or {})
+    performance = _published_performance()
+    singles = _research_singles(report, performance)
+    raw_parlays = report.get("parlays") or {}
     if isinstance(raw_parlays, dict):
         parlays = [value for value in raw_parlays.values() if isinstance(value, dict)]
     elif isinstance(raw_parlays, list):
@@ -518,7 +604,7 @@ def snapshot() -> dict:
     report_hash = hashlib.sha256(path.read_bytes()).hexdigest() if path and report else None
     report_id = report_hash[:12] if report_hash else None
     return {
-        "ok": bool(report) and not stale_model,
+        "ok": bool(report),
         "stale_model": stale_model,
         "server_time_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "service": _unit_state(),
@@ -530,23 +616,26 @@ def snapshot() -> dict:
             "model_version": report.get("model_version"),
             "model_id": hashlib.sha256(str(report.get("model_version") or "").encode()).hexdigest()[:12] if report else None,
             "report_id": report_id,
-            "source": "Ichabod ? ODIN LINEFORGE ? published engine report",
+            "source": "Ichabod | ODIN LINEFORGE | published engine report",
             "learning_version": report.get("learning_version"),
             "core_model_version": report.get("core_model_version"),
             "learning_applied": report.get("learning_applied"),
-            "betting_calibration": "VALIDATED" if report.get("betting_policy_categories") else "NOT YET CALIBRATED",
+            "betting_calibration": ("VALIDATED" if report.get("betting_policy_categories") else "NOT YET CALIBRATED") if report else "UNVERIFIED (published report unreadable)",
             "odds_snapshot_at": report.get("odds_snapshot_at"),
             "source_version_match": not stale_model,
-            "performance": _published_performance(),
+            "performance": performance,
             "season_outlook":_current_futures(report,report_hash,stale_model),
             "simulations_per_game": report.get("simulations_per_game"),
             "season_type": report.get("season_type"),
             "week": report.get("week"),
-            "game_count": len(games),
+            "game_count": int(report.get("scheduled_game_count") or len(games)),
+            "pregame_forecast_count": int(report.get("pregame_forecast_count") or len(games)),
+            "missing_pregame_game_ids": report.get("missing_pregame_game_ids") or [],
+
             "avoid_count": len(report.get("avoid_game_ids") or []),
             "singles": singles,
             "parlays": parlays,
-            "lock_picks": _published_locks(report,report_hash) if not stale_model else {"single":None,"parlay_2":None,"parlay_3":None},
+            "lock_picks": _published_locks(report,report_hash),
         },
     }
 
@@ -805,4 +894,3 @@ if __name__ == "__main__":
     os.chdir(STATIC)
     print(f"ODIN NFL Control listening on http://{HOST}:{PORT}", flush=True)
     BoundedThreadingHTTPServer((HOST,PORT),Handler).serve_forever()
-
