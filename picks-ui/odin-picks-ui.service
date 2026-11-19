@@ -1,0 +1,21 @@
+[Unit]
+Description=ODIN LineForge picks UI (read-only view of the live NFL and NBA engines, port 8920, Tailscale only)
+After=network-online.target odin-nfl-board.service
+
+[Service]
+Type=simple
+Environment=ODIN_UI_HOSTS=100.77.131.28,fd7a:115c:a1e0::8f37:831d
+Environment=ODIN_UI_PORT=8920
+Environment=ODIN_UI_ALLOWED_NETS=100.64.0.0/10,fd7a:115c:a1e0::/48
+Environment=ODIN_UI_BOARD_URL=http://100.77.131.28:8911
+Environment=ODIN_UI_CACHE_SECONDS=20
+Environment=ODIN_UI_NBA_STALE_GRACE_MINUTES=30
+Environment=ODIN_UI_NBA_REFRESH_COOLDOWN_MINUTES=20
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=%h/.local/share/odin-lineforge-nfl/venv/bin/python %h/.local/share/odin-picks-ui/server.py
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

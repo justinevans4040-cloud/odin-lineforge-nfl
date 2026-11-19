@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#06070b">
+<title>ODIN LineForge · Picks</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div class="aurora" aria-hidden="true"></div>
+<header class="top">
+  <div class="brand">
+    <div class="mark" aria-hidden="true"><span></span></div>
+    <div class="wordmark"><b>ODIN</b> LINEFORGE</div>
+  </div>
+  <nav class="toggle" role="tablist" aria-label="League">
+    <button role="tab" data-sport="nfl" class="on">NFL</button>
+    <button role="tab" data-sport="nba">NBA</button>
+    <i class="slider" aria-hidden="true"></i>
+  </nav>
+  <div class="pulse" id="pulse"><i></i><span id="pulseText">Connecting to the engine…</span></div>
+</header>
+
+<main id="main">
+  <section class="hero" id="hero">
+    <div class="hero-head">
+      <h1 id="heroTitle">The Bets</h1>
+      <p id="heroSub" class="sub"></p>
+    </div>
+    <div id="bets" class="bets"></div>
+    <div id="leansWrap" class="leans-wrap">
+      <h2 class="sec">Leans <small>did not clear every check, no stake</small></h2>
+      <div id="leans" class="leans"></div>
+    </div>
+  </section>
+
+  <section class="slate-sec">
+    <h2 class="sec" id="slateTitle">The Slate</h2>
+    <div id="slate" class="slate"></div>
+  </section>
+
+  <section class="method" id="method"></section>
+</main>
+
+<footer class="status" id="status" aria-live="polite">
+  <button class="status-row" id="statusRow" aria-expanded="false"></button>
+  <div class="status-detail" id="statusDetail"></div>
+</footer>
+<canvas id="fx" aria-hidden="true"></canvas>
+<script src="/app.js"></script>
+</body>
+</html>
