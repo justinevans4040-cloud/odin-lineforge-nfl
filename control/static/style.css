@@ -177,3 +177,18 @@ footer{position:static;margin-top:24px}
 .odin-lock-note{font-size:11px;color:#afc4b5;margin:15px 0 0;line-height:1.65}
 @media(max-width:920px){.odin-lock-grid{grid-template-columns:1fr}.odin-lock-card{padding:15px}.odin-locks{padding:16px}}
 
+/* Full ledger: weekly breakdown by pick category. */
+.performance-totals{grid-template-columns:repeat(3,minmax(0,1fr))}
+.weekly-verification{grid-template-columns:repeat(2,minmax(0,1fr))}
+.weekly-verification>.week-results{display:block;padding:14px;border:1px solid #2b4b3a;border-radius:10px;background:#0a1810}
+.week-results>header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:7px;margin-bottom:8px}
+.week-results>header span{font-size:14px;color:#b1d4b8;font-weight:800}
+.week-results>header strong{font-size:13px;color:white}
+.week-results>header b{font-size:13px;color:#c4f59e}
+.week-results>small{display:block;margin-bottom:10px;color:#b1c3b4}
+.week-result-categories{display:grid;gap:5px}
+.week-result-categories>div{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;border-top:1px solid #254333;padding:6px 0}
+.week-result-categories span{font-size:10px;color:#b1d4b8;font-weight:750}
+.week-result-categories strong{font-size:10px;color:#f4fff4}
+.week-result-categories b{font-size:11px;color:#c4f59e}
+@media(max-width:780px){.weekly-verification{grid-template-columns:1fr}}

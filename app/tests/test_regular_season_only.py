@@ -202,7 +202,7 @@ def test_active_operational_scripts_have_no_preseason_execution_path():
 def test_preseason_logic_is_limited_to_honesty_and_reporting_not_training():
     market=(APP_ROOT/"src"/"odin_nfl"/"market.py").read_text(encoding="utf-8")
     learning=(APP_ROOT/"src"/"odin_nfl"/"learning.py").read_text(encoding="utf-8")
-    assert "publication_honesty_gate" in market
+    assert "publication_honesty_gate" not in market
     assert "!= 'PRE'" in learning
 
 

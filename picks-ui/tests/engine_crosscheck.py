@@ -68,15 +68,10 @@ for i, l in enumerate(legs):
         check(f"leg fair {l['key']}", r[2 * i + 1], 100 if l["fair_american"] == -100 else l["fair_american"])
 picks = nfl["bets"] + nfl["leans"]
 br = nfl["bankroll"]["current"]
-r = node([["kelly", [p["odin_probability"], p["push_probability"] or 0, american_to_decimal(p["price_american"]), br, cfg]] for p in picks])
-for p, v in zip(picks, r):
-    check(f"pick stake {p['leg_key']}", v["stake"], p["stake"])
-r = node([["fairAmerican", [p["odin_probability"], p["push_probability"] or 0]] for p in picks])
-for p, v in zip(picks, r):
-    check(f"pick fair {p['leg_key']}", v, 100 if p["odin_fair_american"] == -100 else p["odin_fair_american"])
-keys = {l["key"] for l in legs}
-for p in picks:
-    check(f"pick has leg {p['leg_key']}", p["leg_key"] in keys, True)
+r = node([["evPerDollar", [p["odin_probability"], american_to_decimal(p["price_american"]), p["push_probability"] or 0]] for p in picks])
+for p, value in zip(picks, r):
+    if p.get("ev") is not None:
+        check(f"pick ev {p['leg_key']}", value, p["ev"], 1e-9)
 # market no-vig: engine market_probability vs the same book's two-way prices
 nv_ok = nv_n = 0
 for l in legs:

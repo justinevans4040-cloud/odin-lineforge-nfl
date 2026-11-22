@@ -1,9 +1,4 @@
-"""Select ODIN LOCK picks exclusively from ODIN's published simulation results.
-
-'LOCK' is ODIN's strongest confidence tier, not a guarantee of winning.
-Never alter probabilities or construct a new parlay in this module: use the
-existing ODIN-generated model winner picks and already-published parlay math.
-"""
+"""Select published ODIN picks and their corresponding model parlays."""
 from __future__ import annotations
 
 import math
@@ -12,7 +7,6 @@ from zoneinfo import ZoneInfo
 from typing import Any, Mapping, Sequence
 
 
-MIN_STRONG_PROBABILITY = .62
 EASTERN = ZoneInfo("America/New_York")
 
 
@@ -31,7 +25,7 @@ def select_lock_picks(
     *,
     generated_at_utc: str,
 ) -> dict[str, Any]:
-    """Engine-source locked picks; absent if ODIN has no STRONG pregame pick."""
+    """Select pregame winners in probability order."""
     stamp = datetime.fromisoformat(generated_at_utc.replace("Z", "+00:00"))
     if stamp.tzinfo is None:
         raise ValueError("ODIN publication must carry a timezone")
@@ -44,9 +38,7 @@ def select_lock_picks(
             pick_id = str(item["pick_id"])
             when = kickoff_utc(kickoff_by_game[game_id])
             if (
-                item.get("confidence") != "STRONG MODEL PICK"
-                or probability < MIN_STRONG_PROBABILITY
-                or not math.isfinite(probability)
+                not math.isfinite(probability)
                 or not 0 < probability <= 1
                 or not 0 <= push < 1
                 or probability + push > 1.00001
@@ -72,13 +64,11 @@ def select_lock_picks(
             "odin_probability": float(pick["win_probability"]),
             "odin_odds": int(pick["odin_odds"]),
             "kickoff_at_utc": when,
-            "source_confidence": "STRONG MODEL PICK",
         })
 
     picks = list(qualified.values())
     answer = {
-        "method": "ODIN_STRONG_MODEL_PICK",
-        "confidence_threshold": MIN_STRONG_PROBABILITY,
+        "method": "ODIN_WIN_PROBABILITY",
         "source": "ODIN_PUBLISHED_WINNER_AND_PARLAY_SIMULATIONS",
         "single": picks[0] if picks else None,
         "parlay_2": None,
@@ -108,23 +98,11 @@ def select_lock_picks(
                 continue
         except (TypeError, ValueError, KeyError):
             continue
-        if odin_ticket.get("calibration_status") != "VALIDATED":
-            # Uncalibrated parlay probability: below sample minimums, so it is
-            # shown as model-only watchlist, never as a lock.
-            answer[f"parlay_{legs_needed}_watchlist"] = {
-                "legs": picks[:legs_needed],
-                "odin_probability": joint,
-                "odin_odds": price,
-                "calibration_status": odin_ticket.get("calibration_status", "UNVALIDATED"),
-                "reason": "uncalibrated_parlay_sample_minimum_not_met",
-            }
-            continue
         answer[f"parlay_{legs_needed}"] = {
             "legs": picks[:legs_needed],
             "odin_probability": joint,
             "odin_odds": price,
             "push_probability": odin_ticket.get("push_probability"),
-            "calibration_status": odin_ticket.get("calibration_status", "UNVALIDATED"),
             "dependence_method": odin_ticket["dependence_method"],
             "bookmaker_odds_verified": False,
         }

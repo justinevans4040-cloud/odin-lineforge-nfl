@@ -1,6 +1,7 @@
 from odin_nfl.market import MarketDecision
 from odin_nfl.parlays import ParlayForge
 import pytest
+import math
 
 
 def d(i, *, game=None, fair=.60, ev=.08, edge=.05, market='h2h', selection=None, line=None, price=100, book='dk'):
@@ -56,7 +57,7 @@ def test_high_model_market_disagreement_is_not_silently_excluded():
     ]
     ticket = ParlayForge().generate(decisions, leg_counts=(2,))[2]
     assert {leg.decision_id for leg in ticket.legs} == {'d1', 'd2'}
-    assert 'HIGH_MODEL_MARKET_GAP' in ticket.weakness_flags
+    assert math.isclose(ticket.joint_probability, .52 * .48)
 
 
 def test_rejects_directly_contradictory_legs_when_alternative_exists():

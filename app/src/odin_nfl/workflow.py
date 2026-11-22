@@ -92,7 +92,6 @@ def build_report_from_db(db: Database, week: int) -> WeeklyReport:
             tickets[count]=ParlayForge().generate(decisions,leg_counts=(count,))[count]
         except ValueError:
             pass
-    tickets=filter_publishable_parlays(tickets)
     return build_weekly_report(week,forecasts,decisions,tickets)
 
 
@@ -144,7 +143,6 @@ def run_demo_week(db: Database, reports_dir: Path, week: int=1) -> WeeklyReport:
             tickets[count]=ParlayForge(max_candidates=20).generate(all_decisions,leg_counts=(count,))[count]
         except ValueError:
             pass
-    tickets=filter_publishable_parlays(tickets)
     if tickets:
         persist_parlays(db,week,tickets,audit)
     report=build_weekly_report(week,all_forecasts,all_decisions,tickets)

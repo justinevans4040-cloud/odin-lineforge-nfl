@@ -197,10 +197,19 @@ def main(argv: list[str] | None = None) -> int:
         db.migrate()
         coverage = verify_completed_game_coverage(db, settings.data_dir.parent/'final-scores-live.json')
         audit = PublishedPickLedger(db, settings.data_dir/'reports').run()
+        from .closing_lines import refresh_completed_closes
+        try:
+            refresh_completed_closes(db)
+        except Exception as exc:
+            print(f'ODIN_CLOSE_REFRESH: {type(exc).__name__}: {exc}')
+        from .full_slate import grade_predictions
+        grade_predictions(db)
         # Feed ODIN's research archive into the exact same probability policy
         # used for live winner, spread, totals and 2-6-leg parlay markets.
         history = HistoricalPolicyTrainer(db).train()
         model = BettingOptimizer(db).train()
+        from .full_slate import record_weekly_evaluation
+        record_weekly_evaluation(db, history, model)
         # Materialize the canonical engine's grading. The display only renders
         # this evidence; it must never independently score or price games.
         from datetime import datetime, timezone

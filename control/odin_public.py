@@ -65,13 +65,11 @@ def public_status_payload(payload: dict) -> dict:
             "season_type",
             "week",
             "game_count",
-            "avoid_count",
             "parlays",
             "lock_picks",
             "report_id",
             "model_id",
             "source",
-            "betting_calibration",
             "learning_applied",
             "performance",
             "season_outlook",
@@ -299,4 +297,3 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     print(f"ODIN public read-only view listening on http://{HOST}:{PORT}", flush=True)
     BoundedThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
-

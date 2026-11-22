@@ -63,41 +63,38 @@
         <div id="odinLockCards" class="odin-lock-grid" aria-live="polite">
           <p class="odin-lock-empty">Waiting for ODIN's published picks.</p>
         </div>
-        <p class="odin-lock-note">LOCK denotes ODIN's highest-confidence model tier, not a guaranteed win. Parlay probabilities and projected prices are model estimates, not verified sportsbook payouts.</p>
       </section>
 
       <section class="season-outlook live-integrity" aria-labelledby="seasonOutlookTitle">
         <header>
-          <div><p class="kicker">LIVE FROM ICHABOD ? ODIN LINEFORGE</p><h2 id="seasonOutlookTitle">Engine Verification</h2></div>
+          <div><p class="kicker">LIVE FROM ICHABOD | ODIN LINEFORGE</p><h2 id="seasonOutlookTitle">Engine Verification</h2></div>
           <div class="champion-pick"><small>MODEL ID</small><strong id="sourceModel">VERIFYING</strong><span id="sourceMatch">CHECKING CURRENT MODEL</span></div>
         </header>
         <div class="conference-picks">
           <article>
             <h3>Published engine output</h3>
-            <p class="integrity-row">Report signature <b id="reportId">?</b></p>
-            <p class="integrity-row">Updated <b id="sourceUpdated">?</b></p>
-            <p class="integrity-row">Source <b id="sourceServer">?</b></p>
+            <p class="integrity-row">Report signature <b id="reportId">CHECKING</b></p>
+            <p class="integrity-row">Updated <b id="sourceUpdated">CHECKING</b></p>
+            <p class="integrity-row">Source <b id="sourceServer">CHECKING</b></p>
           </article>
-          <div class="super-bowl-matchup integrity-mid"><small>SINGLE SOURCE OF TRUTH</small><strong>Ichabod <span>?</span> ODIN Engine <span>?</span> This Display</strong></div>
+          <div class="super-bowl-matchup integrity-mid"><small>SINGLE SOURCE OF TRUTH</small><strong>Ichabod <span>&rarr;</span> ODIN Engine <span>&rarr;</span> This Display</strong></div>
           <article>
             <h3>Learning and markets</h3>
-            <p class="integrity-row">Adaptive learning <b id="learningState">?</b></p>
-            <p class="integrity-row">Bet calibration <b id="betCalibration">?</b></p>
-            <p class="integrity-row">Odds captured <b id="sourceOddsTime">?</b></p>
+            <p class="integrity-row">Adaptive learning <b id="learningState">CHECKING</b></p>
+            <p class="integrity-row">Odds captured <b id="sourceOddsTime">CHECKING</b></p>
           </article>
         </div>
-        <p class="integrity-disclaimer">Only the latest verified ODIN report is displayed. Model parlay odds are estimates, not bookmaker offers.</p>
       </section>
 
 
       <section class="superbowl-live" aria-labelledby="superbowlLiveTitle">
         <header>
-          <div><p class="kicker">2026 NFL SEASON ? ODIN FUTURES ENGINE</p><h2 id="superbowlLiveTitle">Super Bowl LXI Projection</h2></div>
+          <div><p class="kicker">2026 NFL SEASON | ODIN FUTURES ENGINE</p><h2 id="superbowlLiveTitle">Super Bowl LXI Projection</h2></div>
           <span id="sbStatus" class="future-status">RUNNING THE REAL MODEL</span>
         </header>
         <div class="superbowl-headline">
           <div><small>TOP PROJECTED CHAMPION</small><strong id="sbFavorite">CALCULATING</strong></div>
-          <div><small>ODIN SIMULATED CHAMPIONSHIP RATE</small><strong id="sbFavoriteChance">?</strong></div>
+          <div><small>ODIN SIMULATED CHAMPIONSHIP RATE</small><strong id="sbFavoriteChance">PENDING</strong></div>
         </div>
         <p id="sbMostLikelyMatchup" class="sb-matchup-live">Awaiting verified ESPN schedule and updated ODIN calculation.</p>
         <div id="sbTopTeams" class="sb-team-probabilities"></div>
@@ -105,12 +102,11 @@
       </section>
 
       <section class="performance-panel" aria-labelledby="performanceTitle">
-        <header><div><p class="kicker">ODIN VERIFIED RESULTS</p><h2 id="performanceTitle">Win / Loss Ledger</h2></div><small id="performanceUpdated">Awaiting engine ledger</small></header>
-        <div id="performanceTotals" class="performance-totals">Loading verified results?</div>
+        <header><div><p class="kicker">ODIN PICK RESULTS</p><h2 id="performanceTitle">Every Recorded Pick</h2></div><small id="performanceUpdated">Loading results</small></header>
+        <div id="performanceTotals" class="performance-totals">Loading verified results...</div>
         <div id="performanceCategories" class="performance-categories"></div>
-        <h3 class="weekly-header">Week-by-week verified selections</h3>
+        <h3 class="weekly-header">Results by week and pick type</h3>
         <div id="performanceWeeks" class="weekly-verification"></div>
-        <p class="integrity-disclaimer">Week 1 actual final scores were confirmed, but the archived Week 1 report cites a model created after its stated publication date. Those selections are excluded, not presented as verified winners. Only chronologically eligible pregame selections count. Each betting category is counted separately. These records are predictions, not wagers placed or guaranteed returns.</p>
       </section>
 
       <nav class="tabs">
@@ -120,7 +116,7 @@
       </nav>
 
       <section id="singles" class="view active">
-        <header><h2>ODIN’s Eye</h2></header>
+        <header><h2>Every Game | Odin Research Picks</h2><p id="researchCoverage">VERIFYING FULL SCHEDULE COVERAGE</p></header>
         <section id="customParlay" class="custom-parlay" aria-live="polite"></section>
         <section class="saved-parlays" aria-labelledby="savedParlaysTitle">
           <header>
@@ -194,5 +190,3 @@
   <script src="app.js"></script>
 </body>
 </html>
-
-⏳ Process is running. Use read_process_output to get more output.

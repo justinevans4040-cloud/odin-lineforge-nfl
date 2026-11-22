@@ -9,7 +9,7 @@ from odin_nfl.sources.base import SourceObservation
 class FakeData:
     def __init__(self):
         self.schedule=[
-            LiveScheduleGame(Game(f'g{i}',1,2026,f'2026-08-13T{22+i:02d}:00:00Z',home,away,f'Venue {i}'),'PRE','outdoors','fieldturf',7,7)
+            LiveScheduleGame(Game(f'g{i}',1,2026,f'2026-08-13T{18+i:02d}:00:00Z',home,away,f'Venue {i}'),'PRE','outdoors','fieldturf',7,7)
             for i,(away,home) in enumerate([('DET','CIN'),('GB','PIT'),('IND','NE'),('ARI','LV'),('LAC','HOU'),('TEN','SF')],0)
         ]
     def load_schedule(self,season,season_type,week): return self.schedule
@@ -48,7 +48,7 @@ def test_live_week_runner_forecasts_every_game_then_prices_and_builds_2_to_6(tmp
     assert len(result.decisions)==36
     assert set(result.parlays) <= {2,3,4,5,6}
     assert all(ticket.fair_decimal > 1 for ticket in result.parlays.values())
-    assert all(all(leg.ev > 0 for leg in ticket.legs) for ticket in result.parlays.values())
+    assert all(len({leg.game_id for leg in ticket.legs}) == len(ticket.legs) for ticket in result.parlays.values())
     assert db.one('SELECT COUNT(*) AS n FROM games')['n']==6
     assert db.one('SELECT COUNT(*) AS n FROM core_forecasts')['n']==6
     assert (tmp_path/'reports'/'2026-PRE-week-1.txt').exists()

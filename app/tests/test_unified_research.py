@@ -148,7 +148,7 @@ def test_historical_policy_flows_through_odin_winners_parlays_locks():
         assert abs(ticket["uncalibrated_probability"]-raw)<1e-9
         assert abs(ticket["odin_probability"]-expected)<1e-9
         assert ticket["odin_odds"]==fair_american(expected,push)
-        assert ticket["calibration_status"]=="VALIDATED"
+        assert "calibration_status" not in ticket
         assert abs(report["lock_picks"][f"parlay_{n}"]["odin_probability"]-expected)<1e-9
     assert report["betting_policy_categories"]==["h2h","parlay_2","parlay_3"]
 
@@ -178,6 +178,8 @@ def test_prospective_winners_and_moneylines_share_one_game_observation():
     class Reader:
         def all(self,sql_command,args):
             return sql.execute(sql_command,args)
+        def one(self,sql_command,args=()):
+            return sql.execute(sql_command,args).fetchone()
     rows=BettingOptimizer(Reader())._samples("h2h")
     assert len(rows)==2
     assert rows[0][2]=="2026_03_A_B"

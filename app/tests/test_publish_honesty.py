@@ -1,73 +1,52 @@
-import inspect
-
-from odin_nfl.market import MarketDecision, publication_honesty_gate, quote_is_executable
-from odin_nfl.report import select_straight_picks
-from odin_nfl import workflow
-
-
-def decision(*, decision_id: str, game_id: str = "g1", market: str = "spreads", selection: str = "ARI", line: float | None = 10.5, ev: float = 0.08, edge: float | None = 0.04, tier: str = "ACTIONABLE") -> MarketDecision:
-    return MarketDecision(
-        decision_id=decision_id,
-        quote_id=f"q-{decision_id}",
-        game_id=game_id,
-        market_type=market,
-        selection=selection,
-        sportsbook="book",
-        line=line,
-        price_american=-110,
-        fair_probability=0.56,
-        market_probability=0.52,
-        push_probability=0.0,
-        edge=edge,
-        ev=ev,
-        tier=tier,
-        reason_codes=(),
-    )
+from types import SimpleNamespace as Obj
+import math
+from odin_nfl.market import MarketDecision, quote_is_executable, _sane_line
+from odin_nfl.full_slate import make_predictions
+from odin_nfl.parlays import ParlayForge
 
 
-def test_extreme_regular_season_edge_is_downgraded_and_flagged():
-    tier, reasons = publication_honesty_gate(
-        "ACTIONABLE", ev=0.69, edge=0.17, season_type="REG"
-    )
-    assert tier == "WATCHLIST"
-    assert "model_market_disagreement" in reasons
-    assert "unverified_extreme_ev" in reasons
+def decision(ident, game, selection, line, price, edge, tier):
+    return MarketDecision(ident, 'q'+ident, game, 'spreads', selection, 'book', line,
+                          price, .58, .5, 0., edge, .1, tier, ())
 
 
-def test_supported_regular_season_edge_remains_publishable():
-    tier, reasons = publication_honesty_gate(
-        "ACTIONABLE", ev=0.08, edge=0.04, season_type="REG"
-    )
-    assert tier == "ACTIONABLE"
-    assert reasons == ()
+def test_extreme_edges_still_produce_picks():
+    g=Obj(game_id='g1', home_team='H', away_team='A')
+    f=Obj(expected_margin=6., expected_total=42., home_win_probability=.6)
+    d=decision('a','g1','H',-3.5,110,.25,'WATCHLIST')
+    picks=make_predictions([(g,f)],[d],'cycle')
+    assert picks[0]['selection']=='H' and picks[0]['edge']==.25
 
 
-def test_report_emits_only_one_best_price_for_same_position():
-    picks = select_straight_picks(
-        [
-            decision(decision_id="a", line=10.0, ev=0.06),
-            decision(decision_id="b", line=10.5, ev=0.08),
-            decision(decision_id="c", line=11.5, ev=0.07),
-        ]
-    )
-    assert [pick.decision_id for pick in picks] == ["b"]
+def test_negative_edges_still_produce_picks():
+    g=Obj(game_id='g1', home_team='H', away_team='A')
+    f=Obj(expected_margin=6., expected_total=42., home_win_probability=.6)
+    d=decision('a','g1','H',-3.5,-110,-.1,'NO_EDGE')
+    assert make_predictions([(g,f)],[d],'cycle')[0]['selection']=='H'
 
 
-def test_report_still_excludes_a_genuine_watchlist_decision():
-    picks = select_straight_picks(
-        [decision(decision_id="unsafe", ev=0.69, edge=0.17, tier="WATCHLIST")]
-    )
-    assert picks == []
+def test_best_price_is_selected_at_the_same_line():
+    g=Obj(game_id='g1', home_team='H', away_team='A')
+    f=Obj(expected_margin=6., expected_total=42., home_win_probability=.6)
+    a=decision('a','g1','H',-3.5,-110,.1,'PICK')
+    b=decision('b','g1','H',-3.5,105,.1,'PICK')
+    b=MarketDecision(b.decision_id,b.quote_id,b.game_id,b.market_type,b.selection,'other',b.line,b.price_american,b.fair_probability,b.market_probability,b.push_probability,b.edge,b.ev,b.tier,b.reason_codes)
+    assert make_predictions([(g,f)],[a,b],'cycle')[0]['price_american']==105
+
+
+def test_parlay_accepts_priced_sides_regardless_of_old_tier():
+    a=decision('a','g1','H',-3.5,-110,.25,'WATCHLIST')
+    b=decision('b','g2','H',-3.5,-110,-.1,'NO_EDGE')
+    assert len(ParlayForge().generate([a,b],leg_counts=(2,))[2].legs)==2
 
 
 def test_reference_market_rows_are_not_executable_prices():
-    assert quote_is_executable("an_open") is False
-    assert quote_is_executable("an_consensus") is False
-    assert quote_is_executable("tog_pinnacle") is True
+    assert not quote_is_executable('an_open')
+    assert not quote_is_executable('an_consensus')
+    assert quote_is_executable('tog_pinnacle')
 
 
-def test_every_report_builder_filters_parlays_through_publish_guard():
-    db_builder=inspect.getsource(workflow.build_report_from_db)
-    demo_builder=inspect.getsource(workflow.run_demo_week)
-    assert 'filter_publishable_parlays(tickets)' in db_builder
-    assert 'filter_publishable_parlays(tickets)' in demo_builder
+def test_point_spread_including_pickem_is_valid():
+    assert _sane_line('spreads',0)
+    assert _sane_line('totals',37.5)
+    assert not _sane_line('totals',float('nan'))

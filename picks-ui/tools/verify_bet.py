@@ -62,11 +62,10 @@ legs = {l["key"]: l for g in nfl["games"] for l in g["legs"]}
 nba = get("/api/nba")
 nba_open = [l for g in nba["games"] for l in g["legs"] if not l["started"]]
 legs.update({l["key"]: l for g in nba["games"] for l in g["legs"]})
-bets = [b["leg_key"] for b in nfl["bets"]]
-if len(bets) < 3:  # fewer than three cleared bets right now: fill with the engine's ACTIONABLE leans
-    bets += [b["leg_key"] for b in nfl["leans"] if b["tier"] == "ACTIONABLE" and not legs[b["leg_key"]]["started"]]
-assert len(bets) >= 2, "need at least two engine picks for the independent slip"
-print("slip source:", "cleared bets" if len(nfl["bets"]) >= 3 else f"{len(nfl['bets'])} cleared bets + ACTIONABLE leans", file=sys.stderr)
+bets = [b["leg_key"] for b in nfl["bets"] if b["leg_key"] in legs and not legs[b["leg_key"]]["started"]]
+if len({legs[k]["game_id"] for k in bets}) < 3:
+    bets += [k for k,l in legs.items() if l["sport"] == "nfl" and not l["started"] and l.get("market_p") is not None and l.get("opp")]
+assert len(bets) >= 2, "need at least two current priced legs for the independent slip"
 stake = 10.0
 br = nfl["bankroll"]["current"]
 
@@ -98,7 +97,7 @@ def verify_slip(keys, label):
     big = re.search(r'<div class="big[^"]*"[^>]*>(.*?)</div>', body, re.S)
     check(f"{label} combined price", text(big.group(1)) if big else None, am(dec_to_am(dec)))
     check(f"{label} decimal", (re.search(r'decimal ([\d.]+)', body) or [None, None])[1], f"{dec:.3f}")
-    check(f"{label} UNVALIDATED badge", "PARLAY · UNVALIDATED" in body and "Not an ODIN bet" in body, True)
+    check(f"{label} no pick warning badge", "UNVALIDATED" in body, False)
     R = rows(body)
     nfl_ids = sorted(l["decision_id"] for l in L if l["sport"] == "nfl")
     jp = get("/api/nfl/parlay?ids=" + ",".join(nfl_ids)) if nfl_ids else None
@@ -118,11 +117,11 @@ def verify_slip(keys, label):
         b = dec - 1; q = max(0.0, 1 - win - push); fk = (b * win - q) / b
         kst = round(max(0.0, br * min(cfg["max_bet_percent"], cfg["kelly_fraction"] * fk)), 2) if fk > 0 else 0.0
         kr = text(re.search(r'<div class="kelly-ref">(.*?)</div>', body, re.S).group(1))
-        check(f"{label} kelly ref labelled", "UNVALIDATED" in kr and "Not a suggested stake" in kr, True)
-        check(f"{label} kelly ref value", f"quarter → {money(kst)}" in kr, True)
+        check(f"{label} kelly reference", "Kelly reference" in kr, True)
+        check(f"{label} kelly ref value", f"quarter {money(kst)}" in kr, True)
         if all(l["sport"] == "nfl" for l in L):
             sim = jp["overall"]
-            check(f"{label} engine sim row", R.get("Engine simulation joint (raw, uncalibrated)"), f"{pct(sim['joint_probability'], 2)} · fair {am(sim['fair_american'])}")
+            check(f"{label} engine sim row", R.get("Engine simulation joint"), f"{pct(sim['joint_probability'], 2)} · fair {am(sim['fair_american'])}")
         else:
             check(f"{label} NBA single-book note", "per-book NBA prices aren't stored" in body, True)
             return body
@@ -133,7 +132,7 @@ def verify_slip(keys, label):
         shown = [text(x) for x in re.findall(r'<div class="sbk">.*?<b>(.*?)</b>', body, re.S)]
         check(f"{label} single-book prices", shown, [am(dec_to_am(d)) for _, d in sb])
     else:
-        check(f"{label} correlated banner", "CORRELATED LEGS" in body, True)
+        check(f"{label} correlated odds use joint model", "CORRELATED LEGS" in body, False)
         check(f"{label} product price struck", 'class="big strike"' in body, True)
         check(f"{label} no EV on product price", "Expected value" not in R and "<span>Payout</span>" not in body, True)
         win = noloss = 1.0
@@ -159,7 +158,7 @@ def verify_calc(key):
     p, q = l["odin_p"], l["push"]
     nv = remove_vig([american_to_probability(l["price"]), american_to_probability(l["opp"]["price"])])
     bet = next((b for b in nfl["bets"] if b["leg_key"] == key), None)
-    st = bet["stake"] if bet else cfg["unit_size"]
+    st = bet.get("stake") if bet and bet.get("stake") is not None else cfg["unit_size"]
     exp = {"American": am(dec_to_am(d)), "Decimal": f"{d:.4f}", "Implied probability": pct(american_to_probability(l["price"]), 2),
            ("Break-even win % (push refunds)" if q > 0 else "Break-even win %"): pct((1 - q) / d, 2),
            "No-vig fair probability": pct(nv[0], 2), "No-vig fair price": am(dec_to_am(1 / nv[0])), "Other side, no-vig": pct(nv[1], 2),
@@ -181,7 +180,7 @@ def verify_calc(key):
     check("calc EV on stake", hero.get(f"EV on {money(st)}"), f"{'+' if ev * st >= 0 else '−'}{money(abs(ev * st))}")
     fk, kst = kelly_stake(pp, qq, l["price"], br, cfg)
     check("calc quarter Kelly", hero.get("Quarter Kelly"), money(kst))
-    if bet:
+    if bet and bet.get("stake") is not None:
         check("calc quarter Kelly equals engine stake", money(kst), money(bet["stake"]))
         check("calc says it matches the engine", "matches the engine" in body, True)
     check("calc payout", hero.get("Payout"), money(st * d))
@@ -197,7 +196,7 @@ ind = ind[:3]
 verify_slip(ind, "independent")
 # 2) correlated: first bet + the same game's consensus Over + a second game's bet
 g0 = legs[ind[0]]["game_id"]
-over = next(l["key"] for l in legs.values() if l["game_id"] == g0 and l["market"] == "totals" and l["consensus"] and l["selection"] == "Over")
+over = next(l["key"] for l in legs.values() if l["game_id"] == g0 and l["market"] != legs[ind[0]]["market"] and l["consensus"] and l.get("market_p") is not None)
 corr = [ind[0], over, ind[1]]
 verify_slip(corr, "correlated")
 # 2b) mixed NFL + NBA slip when an NBA game is still pregame

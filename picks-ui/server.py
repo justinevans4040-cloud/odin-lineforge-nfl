@@ -210,71 +210,6 @@ def _all_quotes(con, gid: str, snapshot_at: str):
     return [dict(r) for r in rows]
 
 
-def _calibration(report: dict, con, board: dict) -> dict:
-    cats = sorted(report.get("betting_policy_categories") or [])
-    row = con.execute("SELECT policy_id, created_at, status, parameters_json FROM betting_policy_versions WHERE status='active' "
-                      "ORDER BY created_at DESC LIMIT 1").fetchone()
-    db_markets = sorted((json.loads(row["parameters_json"]) or {}).keys()) if row else []
-    parlays = {k: (v or {}).get("calibration_status") for k, v in (report.get("parlays") or {}).items() if isinstance(v, dict)}
-    ctl = (board.get("engine") or {})
-    return {
-        "authoritative_field": "report.betting_policy_categories (report.py: a market is VALIDATED iff it has an active calibration policy)",
-        "validated_markets": cats,
-        "parlay_status": parlays,
-        "db_active_policy": {"policy_id": row["policy_id"] if row else None, "created_at": row["created_at"] if row else None,
-                             "markets": db_markets},
-        "cross_check_ok": bool(row) and set(cats) == set(db_markets),
-        "control_api_value": ctl.get("betting_calibration"),
-        "control_api_note": "The published report and active policy determine market calibration; the control status is shown for comparison.",
-    }
-
-
-def _evidence() -> dict:
-    return read_json(EVIDENCE_PATH) or {}
-
-
-def _market_home_margin(game: dict, pick: dict):
-    home = game.get("home")
-    if pick.get("market_type") == "spreads" and pick.get("line") is not None:
-        line = float(pick["line"])
-        return -line if pick.get("selection") == home else line
-    c = (((game.get("market") or {}).get("spreads") or {}).get(home)) or {}
-    return -float(c["line"]) if c.get("line") is not None else None
-
-
-def _bucket(evid: dict, game: dict, pick: dict):
-    """Which disagreement bucket of the evidence file this pick falls in. Evidence v2 measures totals by the
-    totals disagreement (gap_measure='total'); margins (spreads, h2h) by the home-margin disagreement."""
-    fc = game.get("forecast") or {}
-    buckets = [b for b in evid.get("buckets") or [] if b.get("market") == pick.get("market_type")]
-    measure = (buckets[0].get("gap_measure") if buckets else None) or "margin"
-    if measure == "total":
-        et = fc.get("expected_total")
-        mt = pick.get("line") if pick.get("market_type") == "totals" and pick.get("line") is not None else \
-            ((((game.get("market") or {}).get("totals") or {}).get("Over")) or {}).get("line")
-        if et is None or mt is None:
-            return False, None, "no ODIN total or market total to size the disagreement"
-        gap, unit = abs(float(et) - float(mt)), "total"
-    else:
-        em = fc.get("expected_margin")
-        mm = _market_home_margin(game, pick)
-        if em is None or mm is None:
-            return False, None, "no ODIN margin or market spread to size the disagreement"
-        gap, unit = abs(float(em) - mm), "margin"
-    for b in buckets:
-        hi = b.get("gap_max")
-        if float(b.get("gap_min") or 0) <= gap and (hi is None or gap < float(hi)):
-            rec = f"{b['live_record']} " if b.get("live_record") else ""
-            live = f"2026 {rec}n={b.get('live_n')}, ROI {float(b.get('live_roi') or 0):+.1%}"
-            if b.get("hist_n") is not None:
-                hist = f"2006-2025 walk-forward n={b.get('hist_n')}, ROI {float(b.get('hist_roi') or 0):+.1%}" + \
-                       (f" (95% CI {b['hist_roi_ci'][0]:+.1%} to {b['hist_roi_ci'][1]:+.1%})" if b.get("hist_roi_ci") else "")
-                live = f"{hist}; {live}"
-            return bool(b.get("proven")), gap, (f"{gap:.2f}-pt {unit} disagreement is in bucket {b.get('live_label')}: {live}"
-                                                 + ("" if b.get("proven") else " (not proven)"))
-    return False, gap, f"{gap:.2f}-pt {unit} disagreement: no study evidence for {pick.get('market_type')}"
-
-
 def _venues() -> dict:
     v = read_json(NFL_VENUES)
     return v if isinstance(v, dict) else {}
@@ -378,8 +313,6 @@ def build_nfl() -> dict:
     t_now = now()
     con = ro_db(NFL_DB)
     try:
-        calib = _calibration(report, con, board)
-        evid = _evidence()
         cfg = None
         bankroll = None
         if load_bankroll_config:
@@ -404,13 +337,25 @@ def build_nfl() -> dict:
         impacts = (inj or {}).get("impacts") or {}
         smart = read_json(NFL_SMART) or {}
         rq = report.get("research_input_quality") or {}
-        inputs_ok = bool(rq.get("ready")) and not rq.get("failed_checks") and not rq.get("data_health_alerts")
         fresh = board.get("freshness") or {}
-        cats = set(calib["validated_markets"]) & set(calib["db_active_policy"]["markets"])
         model_version = report.get("model_version")
         bgames = {g["game_id"]: g for g in board.get("games") or []}
         weather = _weather(con, report, list(bgames.values()), sched_rows)
         games, bets, leans = [], [], []
+        try:
+            saved = con.execute("""SELECT * FROM (SELECT p.*,ROW_NUMBER() OVER (
+                PARTITION BY game_id,market_type ORDER BY julianday(cycle_at) DESC) rn
+                FROM full_slate_predictions p WHERE julianday(cycle_at)<julianday(kickoff_at)) WHERE rn=1""").fetchall()
+            saved_by_game = defaultdict(list)
+            for row in saved:
+                saved_by_game[row["game_id"]].append(dict(row))
+            record = [dict(row) for row in con.execute("""SELECT p.market_type,
+                SUM(p.result='WIN') wins,SUM(p.result='LOSS') losses,SUM(p.result='PUSH') pushes,
+                SUM(p.unit_profit) units,AVG(p.clv) clv,AVG(p.clv_points) clv_points FROM full_slate_predictions p
+                JOIN games g ON g.game_id=p.game_id WHERE p.graded=1 AND g.season=? GROUP BY p.market_type""",
+                (int(report.get("season") or utc(report.get("generated_at_utc")).year),)).fetchall()]
+        except sqlite3.OperationalError:
+            saved_by_game, record = {}, []
         for gid, g in bgames.items():
             quotes = _all_quotes(con, gid, report.get("odds_snapshot_at"))
             books = defaultdict(lambda: defaultdict(list))
@@ -433,46 +378,25 @@ def build_nfl() -> dict:
             kickoff = utc(g.get("kickoff_at_utc"))
             started = bool(kickoff and kickoff <= t_now)
             picks = []
-            for p in g.get("engine_picks") or []:
-                b_ok, gap, b_why = _bucket(evid, g, p)
-                mv_ok = (g.get("model_pick") or {}).get("prediction_model_version") == model_version and bool(report.get("learning_applied"))
-                gates = [
-                    {"name": "Engine says bet", "ok": p.get("tier") == "ACTIONABLE", "why": f"engine tier {p.get('tier')}"},
-                    {"name": "Market calibrated", "ok": p.get("market_type") in cats,
-                     "why": (f"{p.get('market_type')} has an active calibration policy" if p.get("market_type") in cats
-                             else f"{p.get('market_type')} is not calibrated (engine policy covers {', '.join(sorted(cats)) or 'none'})")},
-                    {"name": "Inputs verified", "ok": inputs_ok,
-                     "why": "research inputs ready, no failed checks or data-health alerts" if inputs_ok else
-                     f"inputs ready={rq.get('ready')}, failed={rq.get('failed_checks')}, alerts={len(rq.get('data_health_alerts') or [])}"},
-                    {"name": "Odds fresh", "ok": not fresh.get("stale"),
-                     "why": f"odds {fresh.get('odds_age_hours')} h old (limit {round(fresh['stale_after_hours'], 1) if isinstance(fresh.get('stale_after_hours'), (int, float)) else '—'} h)"},
-                    {"name": "Model current", "ok": mv_ok, "why": "pick made by the live model with learning applied" if mv_ok else "model version mismatch"},
-                    {"name": "Game not held", "ok": not g.get("avoid"), "why": "not on the engine's avoid list" if not g.get("avoid") else "engine avoid list"},
-                    {"name": "Before kickoff", "ok": not started, "why": "pregame" if not started else "game has started"},
-                    {"name": "Proven disagreement", "ok": b_ok, "why": b_why},
-                ]
-                stake = None
-                full_k = None
-                if kelly_stake and isinstance(cfg, dict) and "kelly_fraction" in cfg and bankroll is not None:
-                    full_k, stake = kelly_stake(float(p["fair_probability"]), float(p.get("push_probability") or 0), int(p["price_american"]), bankroll, cfg)
-                item = {"game_id": gid, "away": g.get("away"), "home": g.get("home"), "kickoff_at_utc": g.get("kickoff_at_utc"),
-                        "market_type": p.get("market_type"), "selection": p.get("selection"), "line": p.get("line"),
-                        "price_american": p.get("price_american"), "book": book_info(p.get("sportsbook")),
-                        "odin_probability": p.get("fair_probability"), "market_probability": p.get("market_probability"),
-                        "push_probability": p.get("push_probability"), "odin_fair_american": p.get("odin_fair_american"),
-                        "edge": p.get("edge"), "ev": p.get("ev"), "tier": p.get("tier"), "decision_id": p.get("decision_id"),
-                        "gap_points": gap, "gates": gates, "cleared": all(x["ok"] for x in gates),
-                        "stake": stake, "full_kelly": full_k,
-                        "leg_key": f"nfl|{gid}|{p.get('market_type')}|{p.get('selection')}|{p.get('line')}"}
+            for p in saved_by_game.get(gid, []):
+                item = {"game_id": gid, "away": g.get("away"), "home": g.get("home"),
+                        "kickoff_at_utc": g.get("kickoff_at_utc"), "market_type": p["market_type"],
+                        "selection": p["selection"], "line": p["line"], "price_american": p["price_american"],
+                        "book": book_info(p["sportsbook"]), "odin_probability": p["fair_probability"],
+                        "market_probability": p["market_probability"], "push_probability": p["push_probability"],
+                        "edge": p["edge"], "ev": p["ev"], "decision_id": p["decision_id"],
+                        "value_selection": p["value_selection"], "value_edge": p["value_edge"],
+                        "consensus_line": p["consensus_line"], "price_line": p["price_line"], "cycle_at": p["cycle_at"],
+                        "leg_key": f"nfl|{gid}|{p['market_type']}|{p['selection']}|{p['price_line']}"}
                 picks.append(item)
-                (bets if item["cleared"] else leans).append(item)
+                bets.append(item)
             sg = sched_rows.get(gid) or {}
             sc = (smart.get("games") or {}).get(f"{g.get('away')}@{g.get('home')}") or {}
             games.append({
                 "game_id": gid, "away": g.get("away"), "home": g.get("home"), "kickoff_at_utc": g.get("kickoff_at_utc"), "started": started,
                 "venue": sg.get("venue"), "roof": sg.get("roof"), "surface": sg.get("surface"),
                 "away_rest": sg.get("away_rest"), "home_rest": sg.get("home_rest"),
-                "forecast": g.get("forecast"), "model_pick": g.get("model_pick"), "avoid": g.get("avoid"),
+                "forecast": g.get("forecast"), "model_pick": g.get("model_pick"),
                 "market": {mt: {sel: {**c, "book": book_info(c.get("sportsbook"))} for sel, c in (cells or {}).items()}
                            for mt, cells in (g.get("market") or {}).items()}, "quote_count": g.get("quote_count"), "books": books,
                 "picks": picks, "factors": factors,
@@ -482,11 +406,11 @@ def build_nfl() -> dict:
                          "evidence_count": sc.get("evidence_count"), "home_headlines": sc.get("home_evidence_headlines") or [],
                          "away_headlines": sc.get("away_evidence_headlines") or []},
                 "weather": weather.get(gid),
-                "legs": _nfl_legs(con, g, fc, model_version, cats, started, bool(fresh.get("stale"))),
+                "legs": _nfl_legs(con, g, fc, model_version, started, bool(fresh.get("stale"))),
             })
-        rank = lambda x: (-(x["ev"] or 0))
+        rank = lambda x: (-(x["ev"] if x["ev"] is not None else -float("inf")), -(x["edge"] if x["edge"] is not None else -float("inf")))
         bets.sort(key=rank)
-        leans.sort(key=lambda x: (sum(1 for gg in x["gates"] if not gg["ok"]), -(x["ev"] or 0)))
+
         games.sort(key=lambda x: (x["kickoff_at_utc"] or "", x["game_id"]))
         sources = _nfl_sources(con, report, board, smart, fresh)
     finally:
@@ -499,22 +423,32 @@ def build_nfl() -> dict:
                    "simulations_per_game": report.get("simulations_per_game"), "mode": report.get("mode")},
         "freshness": fresh, "refresh": board.get("refresh"), "schedule": board.get("schedule"),
         "engine_service": (board.get("engine") or {}).get("service"),
-        "calibration": calib, "research_input_quality": rq,
+        "research_input_quality": rq,
         "bankroll": {"config": {k: v for k, v in (cfg or {}).items() if k != "source"} if isinstance(cfg, dict) else None,
                      "current": bankroll, "stake_function": "odin_nfl.bet_ledger.kelly_stake" if kelly_stake else None,
                      "import_error": _LEDGER_IMPORT_ERROR},
-        "evidence": {"rule": evid.get("rule"), "version": evid.get("version"), "history_span": evid.get("history_span"),
-                     "buckets": [{k: b.get(k) for k in ("market", "gap_min", "gap_max", "gap_measure", "live_label", "live_n", "live_roi", "live_record",
-                                                        "hist_n", "hist_roi", "hist_roi_ci", "hist_record", "proven", "reason")}
-                                                          for b in evid.get("buckets") or []], "generated_at": evid.get("generated_at")},
-        "bets": bets, "leans": leans, "games": games, "sources": sources,
+        "bets": bets, "leans": leans, "games": games, "sources": sources, "season_record": record,
         "book_index": {b[0]: book_info(b[0]) for gm in games for l in gm["legs"] for b in l["books"]},
-        "lock_picks": report.get("lock_picks"),
-        "parlay_policy": {"calibration_status": sorted({str(v.get("calibration_status")) for v in (report.get("parlays") or {}).values() if isinstance(v, dict)}),
+        "lock_picks": _clean_lock_picks(report.get("lock_picks")),
+        "parlay_policy": {
                           "dependence_method": sorted({str(v.get("dependence_method")) for v in (report.get("parlays") or {}).values() if isinstance(v, dict)}),
                           "executable_bookmaker_odds_verified": sorted({bool(v.get("executable_bookmaker_odds_verified")) for v in (report.get("parlays") or {}).values() if isinstance(v, dict)}),
                           "engine_parlay_function": "odin_nfl.custom_parlay" if engine_quote_rows else None, "import_error": _PARLAY_IMPORT_ERROR},
     }
+
+
+def _clean_lock_picks(lock_picks):
+    """Drop legacy gate labels from the published report without changing the picks."""
+    if not isinstance(lock_picks, dict):
+        return lock_picks
+    drop = {"calibration_status", "reason", "status", "gate_reason", "actionable", "proven"}
+    out = {}
+    for key, value in lock_picks.items():
+        if isinstance(value, dict):
+            out[key] = {k: v for k, v in value.items() if k not in drop}
+        else:
+            out[key] = value
+    return out
 
 
 def _dec(price) -> float:
@@ -522,7 +456,7 @@ def _dec(price) -> float:
     return 1.0 + (price / 100.0 if price > 0 else 100.0 / -price)
 
 
-def _nfl_legs(con, g, fc, model_version, cats, started, stale) -> list:
+def _nfl_legs(con, g, fc, model_version, started, stale) -> list:
     """Every market/line the engine priced for this game's published forecast, one leg per
     (market, selection, line), with every book's real price and the engine's own decision per quote."""
     if not fc:
@@ -570,7 +504,7 @@ def _nfl_legs(con, g, fc, model_version, cats, started, stale) -> list:
             "away": away, "home": home, "kickoff_at_utc": g.get("kickoff_at_utc"), "market": mt, "selection": sel, "line": line,
             "price": best["price_american"], "book": book_info(best["sportsbook"]), "decision_id": best["decision_id"],
             "odin_p": p, "push": push, "market_p": best["market_probability"], "edge": best["edge"], "ev": best["ev"],
-            "tier": best["tier"], "fair_american": fair_am, "calibrated": mt in cats, "consensus": is_cons,
+            "fair_american": fair_am, "consensus": is_cons,
             "opp": {"selection": osel, "line": oline, "price": o["price_american"], "book": book_info(o["sportsbook"])} if o else None,
             # compact: [sportsbook id, American price, engine market probability, engine EV]; names in payload["book_index"]
             "books": [[r["sportsbook"], r["price_american"], r["market_probability"], r["ev"]] for r in rs],
@@ -618,7 +552,7 @@ def nfl_parlay(ids: list) -> dict:
                           "push_probability": q["push_probability"], "fair_american": q["fair_american"]}
         except ValueError as exc:
             games[gid] = {"ok": False, "legs": [r["decision_id"] for r in rs], "error": str(exc)}
-    out = {"ok": True, "method": "engine odin_nfl.custom_parlay: exact same-game joint from the stored simulation samples (uncalibrated), "
+    out = {"ok": True, "method": "engine odin_nfl.custom_parlay: exact same-game joint from the stored simulation samples, "
                                  "independent product across games", "games": games, "computed_at": iso(now())}
     try:
         q = engine_quote_rows(rows)
@@ -768,7 +702,7 @@ def _nba_legs(g, rep, markets, away_ab, home_ab, started, stale) -> list:
                         "book_price_matches": bool(best and best.get("odds") == price),
                         "odin_p": fin / 100.0 * (1 - push), "push": push, "market_p": None if mkt is None else mkt / 100.0,
                         "model_p": None if mdl is None else mdl / 100.0, "ev": None if (r.get("ev_pct") or {}).get(side) is None else r["ev_pct"][side] / 100.0,
-                        "market_source": r.get("market_source"), "status": r.get("status") or ("NOT_ACTIONABLE" if not r.get("actionable") else "ACTIONABLE"),
+                        "market_source": r.get("market_source"),
                         "pick": r.get("pick"), "opp": {"selection": o[1], "line": o[2], "price": o[3], "book": (o[4] or {}).get("book_info")},
                         "started": started, "stale": stale})
     return out
@@ -777,21 +711,16 @@ def _nba_legs(g, rep, markets, away_ab, home_ab, started, stale) -> list:
 def build_nba() -> dict:
     ppath, picks = _nba_latest("picks", "picks")
     spath, slate = _nba_latest("slate", "research")
-    gfile = read_json(NBA_DATA / "calibration" / "nba_market_gates.json") or {}
     health = read_json(NBA_DATA / "health" / "latest.json") or {}
     if not picks:
         return {"ok": False, "sport": "nba", "error": "no NBA picks file"}
-    gates = {"gates": picks.get("gates") or {k: {"actionable": v.get("actionable"), "reason": v.get("reason")}
-                                             for k, v in (gfile.get("markets") or {}).items()},
-             "gates_generated_at": picks.get("gates_generated_at") or gfile.get("generated_at"),
-             "min_settled_samples": gfile.get("min_settled_samples"), "method": gfile.get("method")}
     fresh = _nba_refresh_if_stale(picks.get("as_of"))
     t_now = now()
     ev_by_id = {}
     if slate and slate.get("dates") == picks.get("dates"):
         for e in slate.get("events") or []:
             ev_by_id[str((e.get("event") or {}).get("event_id"))] = e
-    games, leans = [], []
+    games, leans, bets = [], [], []
     for g in picks.get("games") or []:
         e = ev_by_id.get(str(g.get("event_id"))) or {}
         ev, gm = e.get("event") or {}, e.get("game") or {}
@@ -805,25 +734,29 @@ def build_nba() -> dict:
             r = rep.get(m) or {}
             mm = mk.get(m) or {}
             markets[m] = {"pick": r.get("pick"), "line": r.get("line"), "odds": r.get("odds"), "ev_pct": r.get("ev_pct"), "stake": r.get("stake"),
-                          "market_source": r.get("market_source"), "status": r.get("status"), "gate_reason": r.get("gate_reason"),
-                          "actionable": r.get("actionable"),
+                          "market_source": r.get("market_source"),
                           "best_a": {**(mm.get("best_a") or {}), "book_info": book_info((mm.get("best_a") or {}).get("book"))} if mm.get("best_a") else None,
                           "best_b": {**(mm.get("best_b") or {}), "book_info": book_info((mm.get("best_b") or {}).get("book"))} if mm.get("best_b") else None,
                           "books_at_line": mm.get("books_at_line"), "line_range": mm.get("line_range"),
                           "probs": ({"model": (r.get("home_cover_pct") or {}).get("ratings_model"), "market": (r.get("home_cover_pct") or {}).get("market_no_vig"),
                                      "final": (r.get("home_cover_pct") or {}).get("final"), "side": "home cover"} if m == "spread" else
                                     {"model": r.get("model_over_pct"), "market": r.get("market_over_pct"), "final": r.get("over_pct"), "side": "over"} if m == "total" else
-                                    {"model": r.get("model_home_win_pct"), "market": r.get("market_home_win_pct"), "final": r.get("home_win_pct"), "side": "home win"}),
-                          "gate": (gates.get("gates") or {}).get(m)}
-            if r.get("pick") and r.get("pick") != "PASS":
-                leans.append({"event_id": g.get("event_id"), "matchup": g.get("matchup"), "away": away_ab, "home": home_ab, "market": m,
-                              "side": r.get("pick"), "line": r.get("line"), "odds": r.get("odds"), "ev_pct": r.get("ev_pct"), "stake": r.get("stake"),
-                              "best": markets[m]["best_a"] if r.get("pick") in (side_a,) else markets[m]["best_b"],
-                              "probs": markets[m]["probs"], "status": r.get("status") or ("NOT_ACTIONABLE" if not r.get("actionable") else "ACTIONABLE"),
-                              "reason": r.get("gate_reason") or ((gates.get("gates") or {}).get(m) or {}).get("reason"),
-                              "commence_time": g.get("commence_time"), "started": bool(start and start <= t_now)})
+                                    {"model": r.get("model_home_win_pct"), "market": r.get("market_home_win_pct"), "final": r.get("home_win_pct"), "side": "home win"})}
         legs = _nba_legs(g, rep, markets, away_ab, home_ab, bool(start and start <= t_now), bool(fresh.get("stale")))
-        games.append({"legs": legs, "event_id": g.get("event_id"), "matchup": g.get("matchup"), "commence_time": g.get("commence_time"),
+        game_picks = []
+        for leg in legs:
+            if leg.get("side") != (rep.get(leg["market"]) or {}).get("pick"):
+                continue
+            item = {"game_id": str(g.get("event_id")), "away": away_ab, "home": home_ab,
+                    "kickoff_at_utc": g.get("commence_time"), "market_type": leg["market"],
+                    "selection": leg["selection"], "line": leg["line"], "price_american": leg["price"],
+                    "book": leg["book"], "odin_probability": leg["odin_p"],
+                    "market_probability": leg["market_p"],
+                    "edge": None if leg["market_p"] is None else leg["odin_p"] / (1 - leg["push"]) - leg["market_p"],
+                    "ev": leg["ev"], "decision_id": leg["id"], "leg_key": leg["key"]}
+            game_picks.append(item)
+            bets.append(item)
+        games.append({"legs": legs, "picks": game_picks, "event_id": g.get("event_id"), "matchup": g.get("matchup"), "commence_time": g.get("commence_time"),
                       "started": bool(start and start <= t_now), "completed": ev.get("completed"),
                       "priced": bool(rep), "skip_reason": None if rep else (g.get("skip_reason") or "not priced by the engine"),
                       "home": {**(ev.get("home") or {}), "logo": NBA_ABBR_ESPN.get(home_ab, (home_ab or "").lower()),
@@ -831,11 +764,13 @@ def build_nba() -> dict:
                       "away": {**(ev.get("away") or {}), "logo": NBA_ABBR_ESPN.get(away_ab, (away_ab or "").lower()),
                                **{k: (gm.get("away_team") or {}).get(k) for k in ("net_rtg", "off_rtg", "def_rtg", "pace")}},
                       "books": g.get("books"), "book_names": mk.get("books"), "verified": g.get("verified"), "freshness": g.get("freshness"),
-                      "projection": rep.get("projection"), "markets": markets, "warnings": g.get("warnings"),
+                      "projection": rep.get("projection"), "markets": markets,
                       "rest": {"home": gm.get("home_rest"), "away": gm.get("away_rest")},
                       "travel": {"home": gm.get("home_travel_miles"), "away": gm.get("away_travel_miles")},
                       "injuries": {"home": gm.get("home_injuries"), "away": gm.get("away_injuries")},
                       "news": {"home": gm.get("home_news"), "away": gm.get("away_news")}})
+    bets.sort(key=lambda x: (-(x["ev"] if x["ev"] is not None else -float("inf")), -(x["edge"] if x["edge"] is not None else -float("inf"))))
+    leans = []
     lk = {(l["game_id"], l["market"], l["side"]): l["key"] for gm in games for l in gm["legs"]}
     for ln in leans:
         ln["leg_key"] = lk.get((str(ln["event_id"]), ln["market"], ln["side"]))
@@ -854,13 +789,25 @@ def build_nba() -> dict:
     if fresh["stale"]:
         for s in srcs:
             s["status"] = "stale"
+    season_start = t_now.year if t_now.month >= 7 else t_now.year - 1
+    record = []
+    try:
+        ncon = ro_db(NBA_DATA / "nba_ledger.sqlite3")
+        try:
+            record = [dict(row) for row in ncon.execute("""SELECT market market_type,
+                SUM(result='W') wins,SUM(result='L') losses,SUM(result='P') pushes,
+                SUM(profit) units,AVG(clv) clv,AVG(clv_points) clv_points FROM predictions WHERE graded=1
+                AND julianday(commence_time)>=julianday(?) AND julianday(commence_time)<julianday(?)
+                GROUP BY market""", (f"{season_start}-07-01",f"{season_start+1}-07-01")).fetchall()]
+        finally:
+            ncon.close()
+    except sqlite3.OperationalError:
+        pass
     return {"ok": True, "sport": "nba", "served_at": iso(t_now), "files": {"picks": ppath.name if ppath else None, "slate": spath.name if spath else None},
             "as_of": picks.get("as_of"), "dates": picks.get("dates"), "freshness": fresh,
-            "gates": gates.get("gates"), "gates_generated_at": gates.get("gates_generated_at"),
-            "gate_method": gates.get("method"), "min_settled_samples": gates.get("min_settled_samples"), "neural": picks.get("neural"),
             "bankroll": {"bankroll": picks.get("bankroll"), "kelly_fraction": picks.get("kelly_fraction"), "max_bankroll_pct": picks.get("max_bankroll_pct")},
-            "data_health_alerts": picks.get("data_health_alerts"), "priced_ok": picks.get("priced_ok"), "priced_fail": picks.get("priced_fail"),
-            "health": health, "bets": [], "leans": leans, "games": games, "sources": srcs}
+            "priced_ok": picks.get("priced_ok"), "priced_fail": picks.get("priced_fail"),
+             "bets": bets, "leans": leans, "games": games, "sources": srcs, "season_record": record}
 
 
 # ---------------------------------------------------------------- HTTP

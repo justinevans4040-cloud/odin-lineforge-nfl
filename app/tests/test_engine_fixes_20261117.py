@@ -10,7 +10,7 @@ from odin_nfl.domain import StructuralPrediction
 from odin_nfl.simulation import simulate_score_distribution
 from odin_nfl.sim_probability import outcome_probabilities, from_margin_total
 from odin_nfl.models import AdaptiveFootballModel, BaselineFootballModel
-from odin_nfl.betting_optimizer import BettingOptimizer, market_readiness, sample_gate_blocks, CATEGORIES
+from odin_nfl.betting_optimizer import BettingOptimizer, calibrate_market_probability, CATEGORIES
 from odin_nfl import bet_ledger
 
 
@@ -54,16 +54,34 @@ def _policy(db, status, params, metrics, created):
                     (f"p{created}", created, status, f"f{created}", json.dumps(params), json.dumps(metrics)))
 
 
-def test_market_readiness_gates_uncalibrated_totals_and_parlays(tmp_path):
-    db = Database(tmp_path / 'r.sqlite3'); db.migrate()
-    assert sample_gate_blocks(db, 'totals') and sample_gate_blocks(db, 'parlay_2')
-    assert not sample_gate_blocks(db, 'h2h')
-    metrics = {c: {"sample_count": 10, "eligible": False, "reason": "insufficient_pregame_outcomes"} for c in CATEGORIES}
-    metrics['totals'] = {"sample_count": 75, "eligible": False, "baseline_brier": .25, "candidate_brier": .251}
-    _policy(db, 'candidate', {}, metrics, '2026-11-18T00:00:00Z')
-    ready = market_readiness(db)
-    assert ready['totals'] is True and ready['parlay_3'] is False
-    assert not sample_gate_blocks(ready, 'totals') and sample_gate_blocks(ready, 'parlay_3')
+def test_missing_calibration_keeps_the_engine_probability():
+    assert calibrate_market_probability(.57, .02, None) == pytest.approx(.57)
+
+
+def test_optimizer_reads_graded_full_slate_picks(tmp_path):
+    from odin_nfl.full_slate import store_predictions, record_weekly_evaluation
+    from types import SimpleNamespace
+    db = Database(tmp_path / 'picks.sqlite3'); db.migrate()
+    with db.transaction() as con:
+        con.execute("INSERT INTO games(game_id,week,season,commence_time,home_team,away_team,venue) VALUES(?,?,?,?,?,?,?)",
+                    ('g',11,2026,'2026-11-23T01:00:00Z','H','A',''))
+    game=SimpleNamespace(game_id='g',commence_time='2026-11-23T01:00:00Z')
+    pick={'game_id':'g','market_type':'totals','cycle_at':'2026-11-22T15:00:00Z',
+          'selection':'Under','line':45.5,'price_line':45.5,'consensus_line':45.5,
+          'price_american':-110,'sportsbook':'book','fair_probability':.58,'push_probability':0.,
+          'market_probability':.5,'edge':.08,'ev':.1,'value_selection':None,'value_edge':None,'decision_id':'d'}
+    store_predictions(db, {'full_slate_picks':[pick]}, [(game,None)])
+    with db.transaction() as con:
+        con.execute("UPDATE full_slate_predictions SET graded=1,result='WIN',unit_profit=?",(100/110,))
+    assert BettingOptimizer(db)._samples('totals') == [(2026,11,'g',.58,1.0)]
+    identity = record_weekly_evaluation(db, {'training':'historical'}, {'holdout':'measured'})
+    row = db.one('SELECT model_version,metrics_json FROM weekly_model_evaluations WHERE evaluation_id=?',(identity,))
+    metrics = json.loads(row['metrics_json'])
+    assert metrics['graded_picks']['totals']['wins'] == 1
+    assert metrics['graded_picks']['totals']['brier'] == pytest.approx((1-.58)**2)
+    assert metrics['historical']['training'] == 'historical'
+    assert record_weekly_evaluation(db, {}, {}) == identity
+    assert db.one('SELECT COUNT(*) n FROM weekly_model_evaluations')['n'] == 1
 
 
 def _graded_picks(db, category, rows):
@@ -196,15 +214,10 @@ def test_resilient_news_falls_back_after_retries():
     assert Down.calls == 2
 
 
-def test_market_disagreement_guard_downgrades_until_verified(tmp_path):
+def test_market_evaluator_has_no_disagreement_hold(tmp_path):
     from odin_nfl.market import MarketEvaluator
-    ev = MarketEvaluator(Database(tmp_path / 'g.sqlite3'), disagreement={"threshold_points": 7.0})
-    assert not ev._verified("HOU", "IND")
-    ev.verification = {"HOU": {"roster_fresh": True, "injury_report": True, "news": True},
-                       "IND": {"roster_fresh": True, "injury_report": False, "news": True}}
-    assert not ev._verified("HOU", "IND")
-    ev.verification["IND"]["injury_report"] = True
-    assert ev._verified("HOU", "IND")
+    evaluator = MarketEvaluator(Database(tmp_path / 'g.sqlite3'))
+    assert not hasattr(evaluator, 'disagreement')
 
 
 def test_resilient_news_circuit_breaker_skips_dead_source():
@@ -280,14 +293,7 @@ def test_espn_injury_rows_map_designations():
     assert sorted((r["full_name"], r["report_status"]) for r in rows) == [("A", "Questionable"), ("B", "Out")]
 
 
-def test_guard_keys_on_freshness_not_gap_size(tmp_path):
+def test_market_evaluator_does_not_hold_picks_on_freshness(tmp_path):
     from odin_nfl.market import MarketEvaluator
-    ev = MarketEvaluator(Database(tmp_path / 'f.sqlite3'))
-    # No verification context (replay/tests): no freshness guard at all.
-    assert ev.verification is None
-    fresh = {"HOU": {"roster_fresh": True, "injury_report": True, "news": True},
-             "IND": {"roster_fresh": True, "injury_report": True, "news": True}}
-    ev.verification = fresh
-    assert ev._verified("HOU", "IND")  # fresh: large gaps are not suppressed
-    ev.verification = {**fresh, "IND": {"roster_fresh": False, "injury_report": True, "news": True}}
-    assert not ev._verified("HOU", "IND")  # stale after refresh: guarded
+    evaluator = MarketEvaluator(Database(tmp_path / 'f.sqlite3'))
+    assert not hasattr(evaluator, '_verified')

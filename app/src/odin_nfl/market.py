@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import os
+import math
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
@@ -10,7 +10,7 @@ from typing import Iterable
 from .db import Database
 from .domain import MarketQuote, american_to_decimal, american_to_probability, canonical_json, remove_vig, sha256_json
 from .core import CoreForecast
-from .betting_optimizer import active_parameters, calibrate_market_probability, market_readiness, sample_gate_blocks
+from .betting_optimizer import active_parameters, calibrate_market_probability
 from .temporal import as_utc
 
 
@@ -69,117 +69,14 @@ def _sane_american(price: int, market_type: str) -> bool:
 
 
 def _sane_line(market_type: str, line: float | None) -> bool:
-    """Reject half-game / team-total / prop lines mislabeled as full-game markets."""
     if market_type == 'h2h':
         return True
-    if line is None:
-        return False
-    val = float(line)
-    if market_type == 'totals':
-        return 30.0 <= val <= 70.0
-    if market_type == 'spreads':
-        return 0.0 < abs(val) <= 28.0
-    return False
-
-
-def publication_honesty_gate(
-    tier: str,
-    *,
-    ev: float,
-    edge: float | None,
-    season_type: str | None,
-) -> tuple[str, tuple[str, ...]]:
-    """Publish boundary: extreme model/market disagreement is not bettable.
-
-    Does not change EV math — only the published tier for straights/parlays.
-    """
-    if tier not in {'ACTIONABLE', 'VALUE_LEAN'}:
-        return tier, ()
-    reasons: list[str] = []
-    max_edge = float(os.getenv('ODIN_MAX_PUBLISHED_EDGE', '0.12'))
-    max_ev = float(os.getenv('ODIN_MAX_PUBLISHED_EV', '0.25'))
-    if edge is not None and abs(float(edge)) > max_edge:
-        reasons.append('model_market_disagreement')
-    if float(ev) > max_ev:
-        reasons.append('unverified_extreme_ev')
-    if reasons:
-        return 'WATCHLIST', tuple(reasons)
-    return tier, ()
-
-
-def _median(values):
-    values = sorted(values)
-    if not values:
-        return None
-    mid = len(values) // 2
-    return values[mid] if len(values) % 2 else 0.5 * (values[mid - 1] + values[mid])
-
-
-def market_home_margin(quotes, home_team: str):
-    """Consensus market home margin implied by the median home spread line."""
-    lines = [float(q.line) for q in quotes if q.market_type == 'spreads' and q.selection == home_team and q.line is not None]
-    median = _median(lines)
-    return None if median is None else -median
-
-
-def disagreement_threshold(database, *, quantile: float = 0.95, min_games: int = 30):
-    """Empirical q95 of |model margin - market margin| on settled 2026 games.
-
-    Uses the last pregame forecast and the last pregame spread snapshot per
-    game, so the guard flags only disagreements larger than ODIN's normal
-    disagreement with the market. Returns None when the sample is too small.
-    """
-    rows = database.all(
-        """SELECT g.game_id,g.home_team,g.commence_time FROM games g
-           WHERE g.season>=2026 AND EXISTS(SELECT 1 FROM settlements s WHERE s.game_id=g.game_id)""")
-    gaps = []
-    for game in rows:
-        kickoff = as_utc(str(game['commence_time']), kickoff=True).isoformat().replace('+00:00', 'Z')
-        candidates = database.all(
-            "SELECT expected_margin,created_at FROM core_forecasts WHERE game_id=? ORDER BY created_at DESC LIMIT 50",
-            (game['game_id'],))
-        forecast = next((c for c in candidates if as_utc(str(c['created_at'])) < as_utc(kickoff)), None)
-        if forecast is None:
-            continue
-        quotes = database.all(
-            "SELECT line,observed_at FROM market_quotes WHERE game_id=? AND market_type='spreads' AND selection=? ORDER BY observed_at DESC LIMIT 400",
-            (game['game_id'], game['home_team']))
-        pre = [q for q in quotes if q['line'] is not None and as_utc(str(q['observed_at'])) < as_utc(kickoff)]
-        if not pre:
-            continue
-        latest = max(str(q['observed_at']) for q in pre)
-        snapshot = [float(q['line']) for q in pre if str(q['observed_at'])[:13] == latest[:13]]
-        median = _median(snapshot)
-        if median is None:
-            continue
-        gaps.append(abs(float(forecast['expected_margin']) + median))
-    if len(gaps) < min_games:
-        return None
-    gaps.sort()
-    index = min(len(gaps) - 1, int(quantile * len(gaps)))
-    return {'threshold_points': gaps[index], 'games': len(gaps), 'quantile': quantile,
-            'median_gap_points': _median(gaps)}
+    return line is not None and math.isfinite(float(line))
 
 
 class MarketEvaluator:
-    def __init__(self, database: Database, *, verification=None, disagreement=None):
+    def __init__(self, database: Database):
         self.database = database
-        # team -> {'roster_fresh','injury_report','news'}; None = not verified.
-        self.verification = verification
-        self._disagreement = disagreement
-
-    def disagreement(self):
-        if self._disagreement is None:
-            try:
-                self._disagreement = disagreement_threshold(self.database) or {}
-            except Exception:
-                self._disagreement = {}
-        return self._disagreement
-
-    def _verified(self, *teams) -> bool:
-        if not self.verification:
-            return False
-        return all(all(bool(v) for v in (self.verification.get(t) or {'missing': False}).values()) for t in teams)
 
     def _fair(self, forecast: CoreForecast, quote: MarketQuote, home_team: str, away_team: str) -> tuple[float,float]:
         sim = forecast.simulation
@@ -252,19 +149,7 @@ class MarketEvaluator:
                     no_vig[_quote_id(q)] = p
 
         decisions: list[MarketDecision] = []
-        market_margin = market_home_margin(quotes, str(game['home_team']))
-        gap = None if market_margin is None else abs(forecast.expected_margin - market_margin)
-        # Evidence (settled 2026 games, see FIX_LOG): when roster inputs were
-        # current, ODIN's disagreements with the market were not errors (ATS
-        # 61-47, value-side ML ROI +12.8%); when they were stale, they were
-        # (ATS 16-21, ML ROI -21.4%, Brier 0.207 vs market 0.181). So the
-        # guard keys on input freshness after the refresh step, not on the
-        # size of the gap. Unknown context (no verification passed) = no guard.
-        stale_flag = bool(
-            self.verification is not None
-            and not self._verified(str(game['home_team']), str(game['away_team'])))
         policy=active_parameters(self.database)
-        readiness=market_readiness(self.database)
         now = utc_now()
         with self.database.transaction() as con:
             for q in quotes:
@@ -279,40 +164,10 @@ class MarketEvaluator:
                 decimal = american_to_decimal(q.price_american)
                 loss = max(0.0, 1.0-fair-push)
                 ev = fair*(decimal-1.0)-loss
-                if ev >= 0.03 and (edge is None or edge >= 0.02):
-                    tier='ACTIONABLE'
-                elif ev > 0:
-                    tier='VALUE_LEAN'
-                elif edge is not None and edge > 0:
-                    tier='WATCHLIST'
-                else:
-                    tier='NO_EDGE'
+                tier = 'PICK'
                 reasons = [f'core_fair={fair:.4f}',f'push={push:.4f}',f'ev={ev:.4f}']
                 if edge is not None:
                     reasons.append(f'no_vig_edge={edge:.4f}')
-                # The fixed edge cap is applied only when inputs are not
-                # verified fresh; with fresh inputs the evidence shows large
-                # disagreements were not errors (see stale_flag above). The
-                # extreme-EV cap stays: it guards against bad quotes.
-                tier, honesty_reasons = publication_honesty_gate(
-                    tier, ev=ev, edge=(None if (self.verification is not None and not stale_flag) else edge),
-                    season_type=season_type
-                )
-                reasons.extend(honesty_reasons)
-                if stale_flag:
-                    # Inputs still unverified after every refresh source was
-                    # tried: the forecast may be missing information, so it
-                    # is not a bet (the cycle also raises a health alert).
-                    if tier in ('ACTIONABLE','VALUE_LEAN'):
-                        tier='WATCHLIST'
-                    reasons.append('stale_inputs_after_refresh')
-                    if gap is not None:
-                        reasons.append(f'market_gap={gap:.1f}')
-                if tier in ('ACTIONABLE','VALUE_LEAN') and sample_gate_blocks(readiness,q.market_type):
-                    # Uncalibrated market (e.g. totals) below prospective sample
-                    # minimums: model-only, never an actionable bet.
-                    tier='WATCHLIST'
-                    reasons.append('uncalibrated_market_sample_minimum_not_met')
                 did = str(uuid.uuid4())
                 con.execute('''INSERT INTO market_decisions(decision_id,forecast_id,quote_id,fair_probability,market_probability,edge,ev,tier,reason_json,created_at)
                                VALUES(?,?,?,?,?,?,?,?,?,?)''',

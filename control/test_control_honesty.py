@@ -116,8 +116,8 @@ def test_public_facade_removes_internal_service_and_report_metadata():
     assert payload["service"] == {"active":False,"state":"ready","result":"success"}
     assert set(payload["report"]) == {
         "generated_at_utc","generated_at_local","simulations_per_game","season_type",
-        "week","game_count","avoid_count","singles","parlays","lock_picks",
-        "report_id","model_id","source","betting_calibration",
+        "week","game_count","singles","parlays","lock_picks",
+        "report_id","model_id","source",
         "learning_applied","performance","season_outlook","source_version_match","odds_snapshot_at",
     }
     assert MAX_REQUEST_TARGET == 4096
@@ -286,7 +286,7 @@ def test_static_championship_claims_replaced_with_live_model_integrity():
     css=(root/"static"/"style.css").read_text(encoding="utf-8")
     script=(root/"static"/"app.js").read_text(encoding="utf-8")
     for key in ("sourceModel","sourceMatch","reportId","sourceServer",
-                "learningState","betCalibration","sourceOddsTime","guideSims"):
+                "learningState","sourceOddsTime","guideSims"):
         assert f'id="{key}"' in html
         assert f'$("{key}")' in script
     for bad in ("500,000 FULL-SEASON SIMULATIONS","19.12%","31.27%",
@@ -463,7 +463,7 @@ def test_parlay_calculator_returns_total_and_profit_for_each_ticket():
     assert negative == {"valid": False, "totalReturn": 0, "profit": 0}
 
 
-def test_dashboard_refuses_old_model_picks_after_new_weight_activation(monkeypatch):
+def test_dashboard_keeps_published_picks_during_model_transition(monkeypatch):
     import odin_control
     report = {
         "season_type":"REG","week":5,"generated_at_utc":"2026-10-08T06:00:00Z",
@@ -479,10 +479,10 @@ def test_dashboard_refuses_old_model_picks_after_new_weight_activation(monkeypat
     monkeypatch.setattr(odin_control,"_active_learning_version",lambda:"adaptive-new")
     monkeypatch.setattr(odin_control,"_published_performance",lambda:{})
     payload=odin_control.snapshot()
-    assert payload["ok"] is False
+    assert payload["ok"] is True
     assert payload["stale_model"] is True
-    assert payload["report"]["singles"] == []
-    assert payload["report"]["parlays"] == []
+    assert len(payload["report"]["singles"]) == 1
+    assert len(payload["report"]["parlays"]) == 1
     assert payload["report"]["source_version_match"] is False
 
 
@@ -670,3 +670,28 @@ def test_legacy_report_locks_are_attached_only_to_its_exact_sha256(monkeypatch,t
     assert _get_engine_published_lock_source(report,None) is None
     assert _get_engine_published_lock_source(dict(report,lock_picks={"single":None}),"other-hash")=={"single":None}
 
+
+def test_active_learning_version_closes_its_sqlite_connection(monkeypatch, tmp_path):
+    """Regression (FIX_LOG 22): each /api/status call leaked one sqlite fd until the 128-fd sandbox limit."""
+    import os
+    import sqlite3 as _sqlite3
+    import odin_control
+    db_dir = tmp_path / "data"
+    db_dir.mkdir()
+    con = _sqlite3.connect(db_dir / "odin_nfl.sqlite3")
+    con.execute("CREATE TABLE model_versions (version TEXT, status TEXT, model_type TEXT, created_at TEXT)")
+    con.execute("INSERT INTO model_versions VALUES ('v-test','active','adaptive_factor','2026-01-01')")
+    con.commit()
+    con.close()
+    monkeypatch.setattr(odin_control, "ODIN_ROOT", tmp_path)
+    before = len(os.listdir("/proc/self/fd"))
+    for _ in range(40):
+        assert odin_control._active_learning_version() == "v-test"
+    assert len(os.listdir("/proc/self/fd")) <= before + 2
+
+
+def test_status_does_not_attach_calibration_labels():
+    import inspect as _inspect
+    import odin_control
+    src = _inspect.getsource(odin_control)
+    assert '"betting_calibration"' not in src

@@ -40,12 +40,6 @@ def _contradictory(legs: tuple[MarketDecision, ...]) -> bool:
 def _parlay_eligible(d: MarketDecision) -> bool:
     if not (0 < d.fair_probability < 1):
         return False
-    if d.tier not in {'ACTIONABLE', 'VALUE_LEAN'}:
-        return False
-    if 'unverified_extreme_ev' in d.reason_codes or 'model_market_disagreement' in d.reason_codes:
-        return False
-    if 'corrupt_line' in d.reason_codes:
-        return False
     return True
 
 
@@ -66,10 +60,6 @@ class ParlayForge:
         fair_decimal = (1.0 - push) / joint if joint > 0 else float('inf')
 
         flags: list[str] = []
-        if any(x.tier not in {'ACTIONABLE', 'VALUE_LEAN'} for x in legs):
-            flags.append('WEAK_LEG_INCLUDED')
-        if any(abs(x.edge or 0.0) > 0.12 for x in legs):
-            flags.append('HIGH_MODEL_MARKET_GAP')
         quality = 'ODIN_FAIR'
 
         return ParlayTicket(

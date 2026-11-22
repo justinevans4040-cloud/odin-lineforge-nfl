@@ -16,6 +16,7 @@ from .publish_guard import parlay_publishable
 from .custom_parlay import fair_american
 from .betting_optimizer import calibrate_market_probability
 from .lock_picks import select_lock_picks
+from .full_slate import make_predictions
 
 
 @dataclass(frozen=True)
@@ -54,33 +55,6 @@ def _format_snapshot_at(iso_or_label: str | None) -> str | None:
         return iso_or_label
 
 
-def select_straight_picks(decisions: Sequence[MarketDecision]) -> list[MarketDecision]:
-    """Return one best-priced publishable decision per actual position."""
-    blocked = {'unverified_extreme_ev', 'model_market_disagreement', 'corrupt_line'}
-    best: dict[tuple[str, str, str], MarketDecision] = {}
-    for decision in decisions:
-        if decision.tier not in {'ACTIONABLE', 'VALUE_LEAN'}:
-            continue
-        if blocked.intersection(decision.reason_codes):
-            continue
-        if decision.market_type == 'totals' and (
-            decision.line is None or not (30.0 <= float(decision.line) <= 70.0)
-        ):
-            continue
-        if decision.market_type == 'spreads' and (
-            decision.line is None or not (0.0 < abs(float(decision.line)) <= 28.0)
-        ):
-            continue
-        key = (decision.game_id, decision.market_type, decision.selection)
-        current = best.get(key)
-        if current is None or decision.ev > current.ev:
-            best[key] = decision
-    return sorted(
-        best.values(),
-        key=lambda d: (-d.ev, -(d.edge or -999), d.game_id, d.market_type, d.selection),
-    )
-
-
 def build_weekly_report(
     week: int,
     forecasts: Sequence[tuple[Game, CoreForecast]],
@@ -103,13 +77,9 @@ def build_weekly_report(
     for d in decisions:
         by_game.setdefault(d.game_id, []).append(d)
 
-    straight = select_straight_picks(decisions)
-    avoid = []
-    for game,_ in forecasts:
-        game_decisions = by_game.get(game.game_id, [])
-        if not game_decisions or not any(d.tier in {'ACTIONABLE','VALUE_LEAN'} for d in game_decisions):
-            avoid.append(game.game_id)
-
+    full_slate = make_predictions(forecasts, decisions, now_utc.isoformat().replace('+00:00','Z'))
+    selected_ids = {p["decision_id"] for p in full_slate}
+    straight = [d for d in decisions if d.decision_id in selected_ids]
     meta = [
         f'Generated: {now_local.strftime("%Y-%m-%d %H:%M:%S %Z")} ({now_utc.strftime("%Y-%m-%d %H:%M:%S UTC")})',
     ]
@@ -132,7 +102,6 @@ def build_weekly_report(
         win_p = calibrate_market_probability(
             win_p_raw,forecast.simulation.push_probability,(betting_policy or {}).get('h2h'))
         fair_spread = -forecast.expected_margin if predicted == game.home_team else forecast.expected_margin
-        confidence = 'STRONG MODEL PICK' if win_p >= .62 else 'MODEL PICK' if win_p >= .56 else 'LOW-CONFIDENCE PICK'
         lines.append(
             f'{game.away_team} @ {game.home_team} | ODIN: {game.home_team} {forecast.expected_home_score:.1f} - '
             f'{game.away_team} {forecast.expected_away_score:.1f} | {predicted} to win {win_p:.1%} | '
@@ -153,14 +122,13 @@ def build_weekly_report(
             'expected_away_score':forecast.expected_away_score,
             'push_probability':forecast.simulation.push_probability,
             'odin_odds':fair_american(win_p, forecast.simulation.push_probability),
-            'confidence':confidence,
         })
 
     model_picks.sort(key=lambda row:(-float(row['win_probability']),str(row['game_id'])))
     betting_policy = betting_policy or {}
     parlay_data = {}
     for n in range(2,7):
-        lines += ['', f'ODIN {n}-LEG PICK (ILLUSTRATIVE MODEL-ONLY; UNVERIFIED PARLAY ODDS)']
+        lines += ['', f'ODIN {n}-LEG PICK']
         if len(model_picks) < n:
             lines.append(f'Unavailable: fewer than {n} games modeled.')
             parlay_data[str(n)] = None
@@ -181,13 +149,9 @@ def build_weekly_report(
         policy = betting_policy.get(f'parlay_{n}')
         calibrated = calibrate_market_probability(joint,joint_push,policy)
         odin_odds = fair_american(calibrated, joint_push)
-        calibration_text = (
-            f'validated calibrated probability {calibrated:.2%}'
-            if policy else 'NOT YET CALIBRATED'
-        )
         lines.append(
             f'  ODIN probability {calibrated:.2%} | '
-            f'{calibration_text} | ODIN odds {odin_odds:+d}'
+            f'ODIN odds {odin_odds:+d}'
         )
         parlay_data[str(n)] = {
             'legs':[
@@ -202,7 +166,6 @@ def build_weekly_report(
             'odin_probability':calibrated,
             'uncalibrated_probability':joint,
             'calibrated_probability':calibrated if policy else None,
-            'calibration_status':'VALIDATED' if policy else 'UNVALIDATED',
             'dependence_method':'unverified_independence_product',
             'executable_bookmaker_odds_verified':False,
             'push_probability':joint_push,
@@ -218,6 +181,7 @@ def build_weekly_report(
 
     data = {
         'week':week,
+        'season': forecasts[0][0].season if forecasts else None,
         'season_type':(season_type or 'REG').upper(),
         'generated_at_utc':now_utc.isoformat().replace('+00:00','Z'),
         'generated_at_local':now_local.isoformat(),
@@ -230,6 +194,7 @@ def build_weekly_report(
         'mode':'OFFLINE_MODEL_ONLY' if model_only else 'MARKET_PRICED',
         'games':game_rows,
         'model_picks':model_picks,
+        'full_slate_picks':full_slate,
         'straight_decision_ids':[d.decision_id for d in straight],
         'straight_picks':[
             {
@@ -249,11 +214,8 @@ def build_weekly_report(
                 'market_probability':d.market_probability,
                 'edge':d.edge,
                 'ev':d.ev,
-                'tier':d.tier,
-                'reason_codes':list(d.reason_codes),
             } for d in straight
         ],
-        'avoid_game_ids':avoid,
         'betting_policy_categories':sorted(betting_policy),
         'market_parlay_candidates':{
             str(n):{

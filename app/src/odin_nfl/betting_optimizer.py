@@ -1,7 +1,7 @@
 """Guarded, pregame-only betting-category probability calibration.
 
 Keeps CORE model unchanged. Never learns from post-kickoff reports or pushes.
-Small or unvalidated samples do not modify the live decision policy.
+Candidate policies are evaluated on historical results.
 """
 import hashlib
 import json
@@ -78,9 +78,22 @@ class BettingOptimizer:
              SELECT season,week,game_id,report_generated_at,fair_probability,grade FROM ranked
              WHERE rn=1 ORDER BY season,week,game_id""",
              (category,category,category))
-        return [(int(r["season"]), int(r["week"]), str(r["game_id"]),
-                 float(r["fair_probability"]), 1.0 if r["grade"]=="WIN" else 0.0)
-                for r in rows if 0 < float(r["fair_probability"]) < 1]
+        samples = {(int(r["season"]), int(r["week"]), str(r["game_id"])):
+                   (int(r["season"]), int(r["week"]), str(r["game_id"]),
+                    float(r["fair_probability"]), 1.0 if r["grade"] == "WIN" else 0.0)
+                   for r in rows if 0 < float(r["fair_probability"]) < 1}
+        exists = self.db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='full_slate_predictions'")
+        if exists and category in ("h2h", "spreads", "totals"):
+            graded = self.db.all("""SELECT g.season,g.week,p.game_id,p.fair_probability,p.push_probability,p.result
+                FROM full_slate_predictions p JOIN games g ON g.game_id=p.game_id
+                WHERE p.market_type=? AND p.graded=1 AND p.result IN ('WIN','LOSS')
+                AND p.fair_probability IS NOT NULL""", (category,))
+            for r in graded:
+                probability = float(r["fair_probability"]) / (1 - float(r["push_probability"] or 0))
+                if 0 < probability < 1:
+                    key = (int(r["season"]),int(r["week"]),str(r["game_id"]))
+                    samples[key] = (*key,probability,1.0 if r["result"] == "WIN" else 0.0)
+        return [samples[key] for key in sorted(samples)]
 
     def train(self):
         existing = active_parameters(self.db)
@@ -178,34 +191,3 @@ class BettingOptimizer:
                 (policy_id,datetime.now(timezone.utc).isoformat(),"active" if improved else "candidate",
                  fingerprint,json.dumps(proposed,sort_keys=True),json.dumps(metrics,sort_keys=True)))
         return {"reused": False, "activated": improved, "metrics": metrics}
-
-
-def market_readiness(db):
-    """Which markets have met the prospective sample minimums.
-
-    A market is "ready" once the latest optimizer run reached a week-disjoint
-    holdout evaluation for it (>= min_samples outcomes, >= 5 weeks and a
-    holdout of >= min_validation). Before that, its probabilities are
-    uncalibrated model output and must not be published as ACTIONABLE.
-    """
-    rows = db.all("SELECT metrics_json FROM betting_policy_versions ORDER BY created_at DESC LIMIT 25")
-    for row in rows:
-        try:
-            metrics = json.loads(row["metrics_json"] or "{}")
-        except (TypeError, ValueError):
-            continue
-        if isinstance(metrics, dict) and all(isinstance(metrics.get(c), dict) for c in CATEGORIES):
-            return {c: "baseline_brier" in metrics[c] for c in CATEGORIES}
-    return {c: False for c in CATEGORIES}
-
-
-# Markets that must stay below ACTIONABLE until market_readiness() says the
-# sample minimums are met (h2h/spreads have validated calibration evidence).
-SAMPLE_GATED_MARKETS = ("totals", "parlay_2", "parlay_3", "parlay_4", "parlay_5", "parlay_6")
-
-
-def sample_gate_blocks(db_or_readiness, market_type, policy=None):
-    if market_type not in SAMPLE_GATED_MARKETS:
-        return False
-    readiness = db_or_readiness if isinstance(db_or_readiness, dict) else market_readiness(db_or_readiness)
-    return not readiness.get(market_type, False)

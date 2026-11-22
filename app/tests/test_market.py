@@ -46,4 +46,4 @@ def test_market_evaluator_prices_spread_and_total_from_odin_distribution(tmp_pat
     assert 0 < over.fair_probability < 1
     assert math.isclose(phi.market_probability,0.5)
     assert phi.ev != 0
-    assert phi.tier in {'ACTIONABLE','VALUE_LEAN','WATCHLIST','NO_EDGE'}
+    assert phi.tier == 'PICK'

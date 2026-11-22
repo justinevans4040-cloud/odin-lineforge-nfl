@@ -45,11 +45,7 @@ function legLabel(l) {
 }
 const gameLabel = (l) => `${l.away} @ ${l.home}`;
 const legLogo = (l, cls) => fam(l) === "total" ? `<span class="duo">${teamLogo(l.sport, l.away, cls)}${teamLogo(l.sport, l.home, cls)}</span>` : teamLogo(l.sport, l.selection, cls);
-function legTag(l) {
-  if (l.isBet) return '<span class="ltag bet">ODIN BET</span>';
-  if (l.sport === "nfl") return `<span class="ltag ${l.tier === "ACTIONABLE" ? "act" : ""}">${esc(l.tier)}</span>${l.calibrated ? "" : '<span class="ltag unc">uncalibrated</span>'}`;
-  return `<span class="ltag unc">NBA gate closed</span>`;
-}
+function legTag(l) { return ""; }
 function why(l) {
   if (l.started) return "game has started";
   if (l.stale) return "odds are stale — refresh pending";
@@ -149,33 +145,30 @@ function renderSlip(flashKey) {
   let summary = "";
   if (n === 1) summary = `<div class="slip-one">One leg is a straight bet. Add another leg for a parlay, or open it in the calculator.</div>`;
   if (n >= 2) {
-    const corrBanner = sgGames.length ? `<div class="corr-banner"><b>⚠ CORRELATED LEGS</b> ${sgGames.map(([k, v]) => `${esc(gameLabel(v[0]))}: ${v.map((l) => esc(legLabel(l))).join(" + ")}`).join(" · ")}<br>
-      Same-game legs move together, so multiplying their prices or probabilities is wrong. Books price these as same-game parlays with their own adjustment, so the product price below is <b>not offered</b> and no EV or payout is computed from it.
-      ${sgGames.some(([k]) => k.startsWith("nba|")) ? "<br><b>NBA:</b> the NBA engine has no joint model, so ODIN's combined probability is not available." : ""}
-      ${sgGames.some(([k]) => k.startsWith("nfl|")) ? `<br><b>NFL:</b> ODIN prices same-game legs jointly from its ${Number((data.nfl.report || {}).simulations_per_game || 0).toLocaleString()} stored simulations (engine custom_parlay; uncalibrated).` : ""}</div>` : "";
+    const corrBanner = "";
     const sim = jointState.status === "ok" && jointState.data && jointState.data.overall && jointState.data.overall.joint_probability != null ? jointState.data.overall : null;
     const nflOnly = legs.every((l) => l.sport === "nfl");
     summary = `${corrBanner}
       <div class="sum">
-        <div class="sum-hero"><div><div class="k">${sgGames.length ? "Product of leg prices (not offered)" : "Parlay price · best book per leg"}</div>
+        <div class="sum-hero"><div><div class="k">${sgGames.length ? "Product of leg prices" : "Parlay price · best book per leg"}</div>
           <div class="big ${sgGames.length ? "strike" : ""}" data-count-am="${r.american}">${am(r.american)}</div><div class="sm">decimal ${r.decimal.toFixed(3)}</div></div>
           <div class="ring" style="--p:${r.odin ? Math.min(100, r.odin.win * 100).toFixed(2) : 0}"><div><b>${r.odin ? pct(r.odin.win, r.odin.win < 0.1 ? 2 : 1) : pending ? "…" : "—"}</b><span>ODIN hits</span></div></div></div>
         <div class="rows">
-          <div class="row"><span>ODIN combined probability</span><b>${r.odin ? pct(r.odin.win, 2) : pending ? "computing…" : "not available"}</b></div>
+          <div class="row"><span>ODIN combined probability</span><b>${r.odin ? pct(r.odin.win, 2) : pending ? "computing…" : "—"}</b></div>
           ${r.odin && r.odin.push > 1e-6 ? `<div class="row sub"><span>…a leg pushes, none lose</span><b>${pct(r.odin.push, 2)}</b></div>` : ""}
           <div class="row"><span>Market no-vig combined</span><b>${r.market != null ? pct(r.market, 2) : sgGames.length ? "n/a (correlated)" : "—"}</b></div>
           <div class="row"><span>ODIN fair price${sgGames.length ? " (what a same-game price must beat)" : ""}</span><b>${r.odin ? am(r.odin.fairAmerican) : "—"}</b></div>
           ${!sgGames.length ? `<div class="row ev"><span>Expected value</span><b class="${r.ev >= 0 ? "g" : "r"}">${r.ev != null ? `${spct(r.ev)} · ${r.evStake >= 0 ? "+" : "−"}${money(Math.abs(r.evStake))}` : "—"}</b></div>` : ""}
-          ${sim && nflOnly ? `<div class="row sub"><span>Engine simulation joint (raw, uncalibrated)</span><b>${pct(sim.joint_probability, 2)} · fair ${am(sim.fair_american)}</b></div>` : ""}
+          ${sim && nflOnly ? `<div class="row sub"><span>Engine simulation joint</span><b>${pct(sim.joint_probability, 2)} · fair ${am(sim.fair_american)}</b></div>` : ""}
         </div>
         <label class="stake">Stake <span>$</span><input id="slipStake" inputmode="decimal" value="${stake}"></label>
         ${!sgGames.length ? `<div class="pay"><div><span>Payout</span><b>${money(r.payout)}</b></div><div><span>Profit</span><b>${money(r.profit)}</b></div></div>` : ""}
         ${sb ? `<div class="sbooks"><div class="k">One book, every leg${sb.length ? "" : ": none quotes all of these legs"}</div>${sb.slice(0, 4).map((b) => `<div class="sbk">${bookChip(b.book)}<b>${am(M.decimalToAmerican(b.dec))}</b><span>${money(stake * b.dec)}</span></div>`).join("")}</div>` :
           (n >= 2 && legs.some((l) => l.sport === "nba") && !sgGames.length ? `<div class="sbooks"><div class="k">NBA legs carry the engine's best price; per-book NBA prices aren't stored, so a single-book price isn't shown.</div></div>` : "")}
-        <div class="kelly-ref"><span class="unv">UNVALIDATED</span> Kelly reference: ${r.kelly ? `full ${spct(r.kelly.full, 2)} · quarter → ${money(r.kelly.stake)} on ${money(br)}${r.kelly.capped ? " (5% cap)" : ""}` : "n/a"}. <b>Not a suggested stake</b> — parlay probabilities have never been calibrated by the engine.</div>
+        <div class="kelly-ref">Kelly reference: ${r.kelly ? `full ${spct(r.kelly.full, 2)} · quarter ${money(r.kelly.stake)}` : "—"}</div>
       </div>`;
   }
-  el.innerHTML = `<div class="unval-badge"><span>PARLAY · UNVALIDATED</span><small>Not an ODIN bet. The engine marks parlay probabilities <b>${esc(((data.nfl || {}).parlay_policy || {}).calibration_status ? data.nfl.parlay_policy.calibration_status.join(", ") : "UNVALIDATED")}</b>: never calibrated against results.</small></div>
+  el.innerHTML = `
     ${slip.length ? `<ul class="legs">${legsHtml}</ul>` : `<div class="slip-empty"><b>Tap + on any price</b> to build a slip. Bets, leans, and every line ODIN priced are available, each at its best real book price.</div>`}
     ${summary}
     ${gone.length ? `<div class="slip-gone">${gone.length} leg${gone.length > 1 ? "s" : ""} excluded (started or no longer priced). <button class="lnk" data-prune>Remove</button></div>` : ""}
@@ -234,7 +227,7 @@ function renderCalc(focusId) {
     let outs = `<div class="cerr">${esc(err || "")}</div>`, hero = "";
     if (r) {
       const evCls = r.evPerDollar == null ? "" : r.evPerDollar >= 0 ? "g" : "r";
-      const kellyNote = !r.kelly ? "" : l && l.isBet ? (Math.abs((betStake(l) ?? -1) - r.kelly.stake) < 0.005 && !edited && Math.abs(br - engineBankroll()) < 0.005 ? "matches the engine's stake" : "engine's stake is for the engine bankroll and probability") : "math only · not an ODIN bet";
+      const kellyNote = !r.kelly ? "" : l && l.isBet ? (Math.abs((betStake(l) ?? -1) - r.kelly.stake) < 0.005 && !edited && Math.abs(br - engineBankroll()) < 0.005 ? "matches the engine's stake" : "engine's stake is for the engine bankroll and probability") : "calculated from the entered values";
       hero = `<div class="chero">
           <div><span>EV on ${money(Number(calc.stake) || 0)}</span><b class="${evCls}">${r.evStake != null ? `${r.evStake >= 0 ? "+" : "−"}${money(Math.abs(r.evStake))}` : "—"}</b><small>${r.evPerDollar != null ? `${spct(r.evPerDollar, 2)} per $1` : "add ODIN %"}</small></div>
           <div><span>Quarter Kelly</span><b class="s">${r.kelly ? money(r.kelly.stake) : "—"}</b><small>${r.kelly ? `${r.kelly.capped ? "capped · " : ""}${esc(kellyNote)}` : ""}</small></div>
