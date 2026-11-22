@@ -105,7 +105,7 @@ function nflBet(b) {
 }
 function nflLean(l) {
   const fails = l.gates.filter((g) => !g.ok);
-  return `<div class="lean" data-pick="${esc(l.decision_id)}" data-game="${esc(l.game_id)}">${teamLogo("nfl", l.selection)}
+  return `<div class="lean" data-pick="${esc(l.decision_id)}" data-game="${esc(l.game_id)}">${teamLogo("nfl", l.market_type === "totals" ? l.home : l.selection)}
     <div><div class="lp"><span data-f="pick">${esc(pickText(l))}</span><span class="price" data-f="price" data-v="${l.price_american}">${am(l.price_american)}</span> ${bookChip(l.book)}</div>
     <div class="why">${esc(l.away)} @ ${esc(l.home)} · engine ${esc(l.tier)} · ${fails.map((f) => `<span class="fail">✕ ${esc(f.name)}</span>: ${esc(f.why)}`).join(" · ")}</div></div>
     <div class="ln">ODIN <b data-f="odin" data-v="${l.odin_probability}">${pct(l.odin_probability)}</b> vs <b data-f="mkt" data-v="${l.market_probability}">${pct(l.market_probability)}</b> · edge <b data-f="edge" data-v="${l.edge}">${spct(l.edge)}</b> · EV <b data-f="ev" data-v="${l.ev}">${spct(l.ev)}</b> · no stake${l.started ? "" : acts(l.leg_key)}</div></div>`;
@@ -122,13 +122,13 @@ function nflGame(g, d) {
   return `<div class="game ${cleared ? "hot" : ""} ${openGames.has(g.game_id) ? "open" : ""}" data-game="${esc(g.game_id)}">
   <button class="grow" aria-expanded="${openGames.has(g.game_id)}">
     <div class="teams">${teamLogo("nfl", g.away)}${teamLogo("nfl", g.home)}<div class="names"><b>${esc(g.away)} @ ${esc(g.home)}</b><span>${pt(g.kickoff_at_utc)}</span>${tags ? `<span class="tags">${tags}</span>` : ""}</div></div>
-    <div class="cell" data-f="mspread"><span class="k">Spread · ${esc(g.home)}</span>${hs ? `<span class="v" data-v="${hs.line}|${hs.price_american}">${sline(hs.line)} ${am(hs.price_american)}</span><span class="sm">${esc((hs.book || {}).name || hs.sportsbook)} · ${hs.book_count} books</span>` : "—"}</div>
-    <div class="cell" data-f="mml"><span class="k">Moneyline</span><span class="v" data-v="${(ml[g.away] || {}).price_american}|${(ml[g.home] || {}).price_american}">${esc(g.away)} ${am((ml[g.away] || {}).price_american)} · ${esc(g.home)} ${am((ml[g.home] || {}).price_american)}</span><span class="sm">best prices</span></div>
-    <div class="cell mk-total" data-f="mtotal"><span class="k">Total</span>${ov ? `<span class="v" data-v="${ov.line}">${ov.line}</span><span class="sm">o ${am(ov.price_american)} · ${esc((ov.book || {}).name || ov.sportsbook)}</span>` : "—"}</div>
-    <div class="cell odin"><span class="k">ODIN fair · projected</span><span class="v" data-f="fair" data-v="${fair}">${esc(g.home)} ${fair > 0 ? "+" : ""}${Number(fair).toFixed(1)} · o/u ${num(mp.fair_total)}</span>
+    <div class="cell" data-f="mspread"><span class="k">Spread · ${esc(g.home)}</span>${hs ? `<span class="v" data-v="${hs.line}|${hs.price_american}">${sline(hs.line)} ${am(hs.price_american)}</span><span class="sm">${esc((hs.book || {}).name || hs.sportsbook)} · ${hs.book_count} books</span>` : "no line"}</div>
+    <div class="cell" data-f="mml"><span class="k">Moneyline</span>${!ml[g.away] && !ml[g.home] ? "no line" : `<span class="v" data-v="${(ml[g.away] || {}).price_american}|${(ml[g.home] || {}).price_american}">${esc(g.away)} ${am((ml[g.away] || {}).price_american)} · ${esc(g.home)} ${am((ml[g.home] || {}).price_american)}</span><span class="sm">best prices</span>`}</div>
+    <div class="cell mk-total" data-f="mtotal"><span class="k">Total</span>${ov ? `<span class="v" data-v="${ov.line}">${ov.line}</span><span class="sm">o ${am(ov.price_american)} · ${esc((ov.book || {}).name || ov.sportsbook)}</span>` : "no line"}</div>
+    <div class="cell odin"><span class="k">ODIN fair · projected</span><span class="v" data-f="fair" data-v="${fair}">${esc(g.home)} ${fair > 0 ? "+" : ""}${num(fair)} · o/u ${num(mp.fair_total)}</span>
       <span class="sm" data-f="proj" data-v="${f.expected_away_score}|${f.expected_home_score}">${esc(g.away)} ${num(f.expected_away_score)} – ${num(f.expected_home_score)} ${esc(g.home)}</span>
-      <div class="wp"><div class="wbar"><i class="a" data-w="${((1 - hp) * 100).toFixed(2)}%"></i><i class="h" data-w="${(hp * 100).toFixed(2)}%"></i></div>
-      <div class="wl" data-f="winp" data-v="${hp}"><span>${esc(g.away)} ${pct(1 - hp)}</span><span>${esc(g.home)} ${pct(hp)}</span></div></div></div>
+      <div class="wp">${hp == null ? `<div class="wl" data-f="winp" data-v=""><span>—</span></div>` : `<div class="wbar"><i class="a" data-w="${((1 - hp) * 100).toFixed(2)}%"></i><i class="h" data-w="${(hp * 100).toFixed(2)}%"></i></div>
+      <div class="wl" data-f="winp" data-v="${hp}"><span>${esc(g.away)} ${pct(1 - hp)}</span><span>${esc(g.home)} ${pct(hp)}</span></div>`}</div></div>
     <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
   </button>
   <div class="gdetail">${openGames.has(g.game_id) ? nflDetail(g, d) : ""}</div></div>`;

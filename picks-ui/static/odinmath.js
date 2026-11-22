@@ -18,7 +18,7 @@
     if (!isNum(d) || d <= 1) throw new Error("decimal odds must be > 1");
     return d >= 2 ? (d - 1) * 100 : -100 / (d - 1);
   }
-  function decimalToAmerican(d) { return Math.round(decimalToAmericanExact(d)); }
+  function decimalToAmerican(d) { const a = Math.round(decimalToAmericanExact(d)); return a === -100 ? 100 : a; }
   function gcd(a, b) { a = Math.abs(a); b = Math.abs(b); while (b) { [a, b] = [b, a % b]; } return a || 1; }
   // Fractional odds = profit per unit staked, as a reduced fraction.
   function americanToFraction(a) {

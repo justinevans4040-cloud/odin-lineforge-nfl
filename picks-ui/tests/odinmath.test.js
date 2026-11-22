@@ -185,3 +185,5 @@ test("slipMath: same-game legs use the joint, never the product, and hide produc
   assert.equal(r.odin.fairAmerican, 380);
   assert.equal(r.ev, null); assert.equal(r.market, null); assert.equal(r.kelly, null);
 });
+
+ test("even money uses positive American odds", () => { assert.equal(M.decimalToAmerican(2), 100); assert.equal(M.decimalToAmerican(1.999), 100); });

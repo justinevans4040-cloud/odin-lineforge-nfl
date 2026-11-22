@@ -225,7 +225,7 @@ def _calibration(report: dict, con, board: dict) -> dict:
                              "markets": db_markets},
         "cross_check_ok": bool(row) and set(cats) == set(db_markets),
         "control_api_value": ctl.get("betting_calibration"),
-        "control_api_note": "the :8900 /api/status value is not used: that endpoint currently finds no report (file=None) and falls back to NOT YET CALIBRATED",
+        "control_api_note": "The published report and active policy determine market calibration; the control status is shown for comparison.",
     }
 
 
@@ -741,15 +741,17 @@ def _nba_legs(g, rep, markets, away_ab, home_ab, started, stale) -> list:
             push = (r.get("push_pct") or 0) / 100.0
             sides = [("HOME", home_ab, r.get("line"), odds.get("home"), mk.get("best_a"), fin, mkt, mdl),
                      ("AWAY", away_ab, -r["line"] if r.get("line") is not None else None, odds.get("away"), mk.get("best_b"),
-                      None if fin is None else 100 - fin - push * 100, None if mkt is None else 100 - mkt - push * 100,
-                      None if mdl is None else 100 - mdl - push * 100)]
+                      None if fin is None else 100 - fin, None if mkt is None else 100 - mkt,
+                      None if mdl is None else 100 - mdl)]
         elif m == "total":
-            push = max(0.0, 1 - ((r.get("over_pct") or 0) + (r.get("under_pct") or 0)) / 100.0) if r.get("over_pct") is not None else 0.0
-            push = 0.0 if push < 1e-6 else push
+            # Older reports do not publish total push probability; retain no priced legs until refreshed.
+            if r.get("push_pct") is None:
+                continue
+            push = r["push_pct"] / 100.0
             sides = [("OVER", "Over", r.get("line"), odds.get("over"), mk.get("best_a"), r.get("over_pct"), r.get("market_over_pct"), r.get("model_over_pct")),
                      ("UNDER", "Under", r.get("line"), odds.get("under"), mk.get("best_b"), r.get("under_pct"),
-                      None if r.get("market_over_pct") is None else 100 - r["market_over_pct"] - push * 100,
-                      None if r.get("model_over_pct") is None else 100 - r["model_over_pct"] - push * 100)]
+                      None if r.get("market_over_pct") is None else 100 - r["market_over_pct"],
+                      None if r.get("model_over_pct") is None else 100 - r["model_over_pct"])]
         else:
             push = 0.0
             h, mh, mo = r.get("home_win_pct"), r.get("market_home_win_pct"), r.get("model_home_win_pct")
@@ -764,7 +766,7 @@ def _nba_legs(g, rep, markets, away_ab, home_ab, started, stale) -> list:
                         "away": away_ab, "home": home_ab, "kickoff_at_utc": g.get("commence_time"), "market": m, "side": side, "selection": sel,
                         "line": line, "price": price, "book": (best or {}).get("book_info"),
                         "book_price_matches": bool(best and best.get("odds") == price),
-                        "odin_p": fin / 100.0, "push": push, "market_p": None if mkt is None else mkt / 100.0,
+                        "odin_p": fin / 100.0 * (1 - push), "push": push, "market_p": None if mkt is None else mkt / 100.0,
                         "model_p": None if mdl is None else mdl / 100.0, "ev": None if (r.get("ev_pct") or {}).get(side) is None else r["ev_pct"][side] / 100.0,
                         "market_source": r.get("market_source"), "status": r.get("status") or ("NOT_ACTIONABLE" if not r.get("actionable") else "ACTIONABLE"),
                         "pick": r.get("pick"), "opp": {"selection": o[1], "line": o[2], "price": o[3], "book": (o[4] or {}).get("book_info")},

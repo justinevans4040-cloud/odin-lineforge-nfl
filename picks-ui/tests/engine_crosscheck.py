@@ -45,7 +45,7 @@ probs = [(rnd.uniform(0.02, 0.97), rnd.choice([0.0, 0.0, rnd.uniform(0, 0.03)]))
 probs = [(p, q) for p, q in probs if (1 - q) / p > 1.0005]
 r = node([["fairAmerican", [p, q]] for p, q in probs])
 for (p, q), v in zip(probs, r):
-    check(f"fair {p:.4f}/{q:.4f}", v, fair_american(p, q))
+    check(f"fair {p:.4f}/{q:.4f}", v, 100 if fair_american(p, q) == -100 else fair_american(p, q))
 grid = [(rnd.uniform(0.05, 0.9), rnd.choice([0.0, rnd.uniform(0, 0.04)]), rnd.choice(prices), rnd.choice([1000.0, 1000.0, 250.0, 2500.0, 1234.56])) for _ in range(1500)]
 r = node([["kelly", [p, q, american_to_decimal(a), b, {"kelly_fraction": cfg["kelly_fraction"], "max_bet_percent": cfg["max_bet_percent"]}]] for p, q, a, b in grid])
 for (p, q, a, b), v in zip(grid, r):
@@ -65,7 +65,7 @@ r = node(calls)
 for i, l in enumerate(legs):
     check(f"leg ev {l['key']}", r[2 * i], l["ev"], 1e-9)
     if l["fair_american"] is not None:
-        check(f"leg fair {l['key']}", r[2 * i + 1], l["fair_american"])
+        check(f"leg fair {l['key']}", r[2 * i + 1], 100 if l["fair_american"] == -100 else l["fair_american"])
 picks = nfl["bets"] + nfl["leans"]
 br = nfl["bankroll"]["current"]
 r = node([["kelly", [p["odin_probability"], p["push_probability"] or 0, american_to_decimal(p["price_american"]), br, cfg]] for p in picks])
@@ -73,7 +73,7 @@ for p, v in zip(picks, r):
     check(f"pick stake {p['leg_key']}", v["stake"], p["stake"])
 r = node([["fairAmerican", [p["odin_probability"], p["push_probability"] or 0]] for p in picks])
 for p, v in zip(picks, r):
-    check(f"pick fair {p['leg_key']}", v, p["odin_fair_american"])
+    check(f"pick fair {p['leg_key']}", v, 100 if p["odin_fair_american"] == -100 else p["odin_fair_american"])
 keys = {l["key"] for l in legs}
 for p in picks:
     check(f"pick has leg {p['leg_key']}", p["leg_key"] in keys, True)

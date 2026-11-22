@@ -70,7 +70,7 @@ def txt(e):
     return re.sub(r"\s+", " ", "".join(e["text"])).strip()
 
 
-am = lambda p: f"+{p}" if p > 0 else f"{p}"
+am = lambda p: "—" if p is None else (f"+{p}" if p > 0 else f"{p}")
 pct = lambda x: f"{x * 100:.1f}%"
 spct = lambda x: f"{'+' if x >= 0 else '−'}{abs(x * 100):.1f}%"
 sline = lambda l: f"+{l:g}" if l > 0 else ("PK" if l == 0 else f"{l:g}")
@@ -112,6 +112,7 @@ def verify_nfl():
     con = sqlite3.connect(f"file:{NFL}/data/data/odin_nfl.sqlite3?mode=ro", uri=True)
     games = {g["game_id"]: g for g in (rep.get("slate_games") or rep["games"])}
     mps = {m["game_id"]: m for m in (rep.get("slate_model_picks") or rep["model_picks"])}
+    forecasts = {g["game_id"]: g for g in rep["games"]}
     picks = {x["decision_id"]: x for x in rep["straight_picks"]}
     seen_games, seen_picks = set(), set()
     cfg = load_bankroll_config()
@@ -127,14 +128,14 @@ def verify_nfl():
             seen_picks.add(did)
             if f == "price": check(int(v) == pk["price_american"] and t == am(pk["price_american"]), f"{did} price {t}")
             if f == "odin": check(abs(float(v) - pk["fair_probability"]) < 1e-12 and t == pct(pk["fair_probability"]), f"{did} odin {t}")
-            if f == "mkt": check(abs(float(v) - pk["market_probability"]) < 1e-12 and t == pct(pk["market_probability"]), f"{did} mkt {t}")
-            if f == "edge": check(abs(float(v) - pk["edge"]) < 1e-12 and t == spct(pk["edge"]), f"{did} edge {t}")
-            if f == "ev": check(abs(float(v) - pk["ev"]) < 1e-12 and t == spct(pk["ev"]), f"{did} ev {t}")
+            if f == "mkt": check((v == "null" and t == "—") if pk["market_probability"] is None else (abs(float(v) - pk["market_probability"]) < 1e-12 and t == pct(pk["market_probability"])), f"{did} mkt {t}")
+            if f == "edge": check((v == "null" and t == "—") if pk["edge"] is None else (abs(float(v) - pk["edge"]) < 1e-12 and t == spct(pk["edge"])), f"{did} edge {t}")
+            if f == "ev": check((v == "null" and t == "—") if pk["ev"] is None else (abs(float(v) - pk["ev"]) < 1e-12 and t == spct(pk["ev"])), f"{did} ev {t}")
             if f == "stake":
                 _, st = kelly_stake(pk["fair_probability"], pk.get("push_probability") or 0, pk["price_american"], bank, cfg)
                 check(abs(float(v) - st) < 1e-9 and t == f"${st:.2f}", f"{did} stake {t} vs engine {st}")
             if f == "pick":
-                exp = f"{pk['selection']} ML" if pk["market_type"] == "h2h" else f"{pk['selection']} {sline(pk['line'])}"
+                exp = f"{pk['selection']} ML" if pk["market_type"] == "h2h" else f"{pk['selection']} {sline(pk['line']) if pk['market_type'] == "spreads" else f"{pk['line']:g}"}"
                 check(t == exp, f"{did} pick text {t} vs {exp}")
             continue
         if not gid or gid not in games:
@@ -145,23 +146,26 @@ def verify_nfl():
             cells = cells_from_db(con, gid, rep["odds_snapshot_at"])
             vv = it["ctx"]  # data-v lives on a child span; parse text instead
         if f == "mspread":
-            c = cells["spreads"][g["home"]]
-            check(f"{sline(c['line'])} {am(c['price'])}" in t and f"{c['books']} books" in t, f"{gid} spread {t} vs {c}")
+            c = cells.get("spreads", {}).get(g["home"])
+            check((f"{sline(c['line'])} {am(c['price'])}" in t and f"{c['books']} books" in t) if c else "no line" in t, f"{gid} spread {t} vs {c}")
         if f == "mml":
-            a, h = cells["h2h"][g["away"]]["price"], cells["h2h"][g["home"]]["price"]
-            check(f"{g['away']} {am(a)} · {g['home']} {am(h)}" in t, f"{gid} ml {t} vs {a}/{h}")
+            a = cells.get("h2h", {}).get(g["away"], {}).get("price")
+            h = cells.get("h2h", {}).get(g["home"], {}).get("price")
+            check(("no line" in t) if a is None and h is None else f"{g['away']} {am(a)} · {g['home']} {am(h)}" in t, f"{gid} ml {t} vs {a}/{h}")
         if f == "mtotal":
-            c = cells["totals"]["Over"]
-            check(t.replace(" ", "").startswith(f"Total{c['line']:g}o"), f"{gid} total {t} vs {c}")
-            check(f"o {am(c['price'])}" in t, f"{gid} over price {t} vs {c}")
+            c = cells.get("totals", {}).get("Over")
+            check(t.replace(" ", "").startswith(f"Total{c['line']:g}o") if c else "no line" in t, f"{gid} total {t} vs {c}")
+            if c:
+                check(f"o {am(c['price'])}" in t, f"{gid} over price {t} vs {c}")
         if f == "fair":
             fs = mp["fair_spread"]; exp = f"{g['home']} {'+' if fs > 0 else ''}{fs:.1f} · o/u {mp['fair_total']:.1f}"
             check(t == exp, f"{gid} fair '{t}' vs '{exp}'")
         if f == "proj":
-            exp = f"{g['away']} {g['expected_away_score']:.1f} – {g['expected_home_score']:.1f} {g['home']}"
+            fc = forecasts.get(gid, {})
+            exp = f"{g['away']} {fc['expected_away_score']:.1f} – {fc['expected_home_score']:.1f} {g['home']}" if fc else f"{g['away']} — – — {g['home']}"
             check(t == exp, f"{gid} proj '{t}' vs '{exp}'")
         if f == "winp":
-            hp = g["home_win_probability"]; exp = f"{g['away']} {pct(1 - hp)}{g['home']} {pct(hp)}"
+            hp = forecasts.get(gid, {}).get("home_win_probability"); exp = f"{g['away']} {pct(1 - hp)}{g['home']} {pct(hp)}" if hp is not None else "—"
             check(t.replace(" ", "") == exp.replace(" ", ""), f"{gid} winp '{t}' vs '{exp}'")
     check(seen_games == set(games), f"games missing on screen: {set(games) - seen_games}")
     check(seen_picks == set(picks), f"engine picks missing on screen: {set(picks) - seen_picks}")

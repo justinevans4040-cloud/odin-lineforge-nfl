@@ -1,7 +1,7 @@
 """End-to-end check of the parlay slip and calculator: load the real page in headless Chromium with a slip link,
 read every number off the rendered DOM, and recompute each one independently from the API payload using the
 engine's own Python functions. Read-only. Usage: verify_bet.py <base> <shots_dir>"""
-import html, json, re, shutil, subprocess, sys, urllib.parse, urllib.request
+import html, json, math, re, shutil, subprocess, sys, urllib.parse, urllib.request
 from pathlib import Path
 sys.path.insert(0, str(Path.home() / ".local/share/odin-lineforge-nfl/app/src"))
 from odin_nfl.domain import american_to_decimal, american_to_probability, remove_vig
@@ -53,7 +53,8 @@ pct = lambda x, d=1: f"{x * 100:.{d}f}%"
 spct = lambda x, d=1: f"{'+' if x >= 0 else '−'}{abs(x * 100):.{d}f}%"
 money = lambda x: f"${x:.2f}"
 def dec_to_am(d):
-    return round((d - 1) * 100) if d >= 2 else round(-100 / (d - 1))
+    a = math.floor(((d - 1) * 100 if d >= 2 else -100 / (d - 1)) + 0.5)
+    return 100 if a == -100 else a
 
 
 nfl = get("/api/nfl")
@@ -159,7 +160,7 @@ def verify_calc(key):
     nv = remove_vig([american_to_probability(l["price"]), american_to_probability(l["opp"]["price"])])
     bet = next((b for b in nfl["bets"] if b["leg_key"] == key), None)
     st = bet["stake"] if bet else cfg["unit_size"]
-    exp = {"American": am(l["price"]), "Decimal": f"{d:.4f}", "Implied probability": pct(american_to_probability(l["price"]), 2),
+    exp = {"American": am(dec_to_am(d)), "Decimal": f"{d:.4f}", "Implied probability": pct(american_to_probability(l["price"]), 2),
            ("Break-even win % (push refunds)" if q > 0 else "Break-even win %"): pct((1 - q) / d, 2),
            "No-vig fair probability": pct(nv[0], 2), "No-vig fair price": am(dec_to_am(1 / nv[0])), "Other side, no-vig": pct(nv[1], 2),
            "Book hold": pct(1 - 1 / (1 / d + 1 / od), 2), "ODIN probability": pct(p, 2),
@@ -218,6 +219,7 @@ for ch in chunks:
     check(f"builder {k} nums", nums, [pct(l["odin_p"]), pct(l["market_p"]), "—" if l["ev"] is None else spct(l["ev"])])
 # 3) calculator on the top bet
 verify_calc(ind[0])
+verify_calc(ind[1])
 # 3b) hedge prefilled from a real leg and its real other side
 l0 = legs[ind[0]]
 h = dom(slip_url([], f"&hedge={urllib.parse.quote(ind[0])}"))
