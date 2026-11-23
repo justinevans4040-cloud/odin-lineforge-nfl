@@ -29,6 +29,8 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import live_scores
+
 HOME = Path.home()
 NFL_ROOT = Path(os.environ.get("ODIN_NFL_ROOT", str(HOME / ".local/share/odin-lineforge-nfl")))
 NBA_ROOT = Path(os.environ.get("ODIN_NBA_ROOT", str(HOME / ".local/share/odin-lineforge-nba")))
@@ -822,6 +824,43 @@ def cached(key: str, fn):
     return val
 
 
+_settle_lock = threading.Lock()
+_settle_last = {}
+
+def schedule_settlement(sport, snapshot):
+    finals = {gid: e for gid, e in snapshot.get("games", {}).items()
+              if e["state"] == "post" and e["home_score"] is not None and e["away_score"] is not None}
+    if not finals or not snapshot.get("fetched_at"):
+        return
+    signature = tuple(sorted((gid, e["home_score"], e["away_score"]) for gid, e in finals.items()))
+    with _settle_lock:
+        if _settle_last.get(sport) == signature:
+            return
+        _settle_last[sport] = signature
+    def work():
+        try:
+            if sport == "nfl":
+                from odin_nfl.db import Database
+                from odin_nfl.settlement import settle_schedule_rows
+                from odin_nfl.full_slate import grade_predictions
+                db = Database(NFL_DB)
+                rows = [{"game_id": gid, "home_team": e["home"], "away_team": e["away"], "home_score": e["home_score"], "away_score": e["away_score"], "status": "final"} for gid, e in finals.items()]
+                settled = settle_schedule_rows(db, rows)
+                result = (settled, grade_predictions(db))
+                if settled.get("errors") or settled.get("unmatched"):
+                    with _settle_lock: _settle_last.pop(sport, None)
+            else:
+                payload = {gid: {"home_score": e["home_score"], "away_score": e["away_score"]} for gid, e in finals.items()}
+                completed = subprocess.run([str(NBA_ROOT / "venv" / "bin" / "python"), str(Path(__file__).with_name("settle_nba.py"))], input=json.dumps(payload), text=True, capture_output=True, timeout=60, check=True)
+                result = completed.stdout.strip()
+            print(f"ODIN_UI_SETTLEMENT {sport} {result}", flush=True)
+            with _lock: _cache.pop(sport, None)
+        except Exception as exc:
+            print(f"ODIN_UI_SETTLEMENT_ERROR {sport}: {exc}", file=sys.stderr, flush=True)
+            with _settle_lock: _settle_last.pop(sport, None)
+    threading.Thread(target=work, daemon=True).start()
+
+
 CTYPES = {".html": "text/html; charset=utf-8", ".js": "application/javascript", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml",
           ".ico": "image/x-icon", ".jpg": "image/jpeg", ".webp": "image/webp", ".json": "application/json", ".gif": "image/gif"}
 
@@ -866,6 +905,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": False, "error": "forbidden"}, HTTPStatus.FORBIDDEN)
         path = self.path.split("?")[0]
         try:
+            if path == "/api/live":
+                from urllib.parse import parse_qs
+                sport = (parse_qs(self.path.partition("?")[2]).get("sport") or ["nfl"])[0]
+                if sport not in ("nfl", "nba"):
+                    return self._json({"ok": False}, HTTPStatus.BAD_REQUEST)
+                board = cached(sport, build_nfl if sport == "nfl" else build_nba)
+                result = live_scores.get_scores(sport, board)
+                schedule_settlement(sport, result)
+                return self._json({"ok": True, "sport": sport, **result})
             if path == "/api/nfl":
                 return self._json(cached("nfl", build_nfl))
             if path == "/api/nba":

@@ -21,6 +21,8 @@ let openParam = qs.get("open"); // deep link: ?open=all or ?open=<game id>,<game
 let celebrated = new Set(JSON.parse(sessionStorage.getItem("odinCelebrated") || "[]"));
 
 let lastData = {};
+let liveData = {};
+let liveTimer = null;
 
 let timer = null;
 
@@ -191,9 +193,12 @@ function nflBet(b) {
 
 }
 
-function slatePicks(picks) {
+function slatePicks(picks, gameId) {
+  const live = ((liveData[sport] || {}).games || {})[String(gameId)] || {};
+  const market = $("#marketFilter").value;
+  picks = (picks || []).filter(p => market === "all" || marketOf(p.market_type) === market);
 
-  return `<div class="full-picks">${(picks || []).map(p => `<div data-market="${esc(p.market_type)}"><b>${esc(pickText(p))}</b> ${am(p.price_american)}${esc(priceLine(p))} ${bookChip(p.book)} · ODIN ${pct(p.odin_probability)} · edge ${spct(p.edge)} ${acts(p.leg_key)}</div>`).join("")}</div>`;
+  return `<div class="full-picks">${(picks || []).map(p => `<div data-market="${esc(p.market_type)}"><b>${esc(pickText(p))}</b> ${am(p.price_american)}${esc(priceLine(p))} ${bookChip(p.book)} · ODIN ${pct(p.odin_probability)} · edge ${spct(p.edge)} ${acts(p.leg_key)} ${live.picks && live.picks[p.leg_key] ? `<span class="pick-result ${esc(live.picks[p.leg_key])}">${esc(live.picks[p.leg_key])}</span>` : ""}</div>`).join("")}</div>`;
 
 }
 
@@ -202,6 +207,33 @@ function recordLine(record) {
   return (record || []).map(r => `${esc(r.market_type)} ${r.wins || 0}-${r.losses || 0}-${r.pushes || 0} · ${num(r.units, 2)} units · CLV ${r.clv_points != null ? `${r.clv_points >= 0 ? "+" : ""}${num(r.clv_points, 2)} pts` : spct(r.clv)}`).join(" | ");
 
 }
+
+const marketOf = m => ["spreads", "spread"].includes(m) ? "spread" : ["h2h", "moneyline"].includes(m) ? "moneyline" : "total";
+function gameId(g) { return String(sport === "nfl" ? g.game_id : g.event_id); }
+function scoreFor(g) { return ((liveData[sport] || {}).games || {})[gameId(g)]; }
+function scoreCard(g) {
+  const x = scoreFor(g); if (!x) return "";
+  const score = x.state !== "pre" && x.away_score != null && x.home_score != null ? `<strong>${esc(x.away_score)} <i>–</i> ${esc(x.home_score)}</strong>` : "";
+  return `<span class="game-score ${x.state === "in" ? "is-live" : ""}">${score}<em>${esc(x.state === "pre" ? "Scheduled" : x.status || (x.state === "post" ? "Final" : "In progress"))}${x.possession ? ` · ${esc(x.possession)} possession` : ""}</em></span>`;
+}
+function drawSlate() {
+  const d = lastData[sport]; if (!d) return;
+  const state = $("#stateFilter").value, market = $("#marketFilter").value, best = $("#bestFilter").checked;
+  const bestIds = new Set((d.bets || []).map(p => String(p.game_id)));
+  let games = d.games.filter(g => (state === "all" || (scoreFor(g) || {}).state === state) && (!best || bestIds.has(gameId(g))) && (market === "all" || (g.picks || []).some(p => marketOf(p.market_type) === market)));
+  if ($("#sortGames").value === "live") games.sort((a,b) => Number((scoreFor(b) || {}).state === "in") - Number((scoreFor(a) || {}).state === "in"));
+  $("#slate").innerHTML = games.map(g => sport === "nfl" ? nflGame(g,d) : nbaGame(g,d)).join("") || '<div class="empty-slate">No games match these filters.</div>';
+  const all = d.games.map(g => [g,scoreFor(g)]).filter(x => x[1]).sort((a,b) => Number(b[1].state === "in") - Number(a[1].state === "in"));
+  $("#scoreStrip").innerHTML = all.map(([g,x]) => `<div class="score-tile ${x.state === "in" ? "is-live" : ""}"><b>${esc(x.away)} ${x.away_score ?? ""} @ ${esc(x.home)} ${x.home_score ?? ""}</b><span>${esc(x.state === "pre" ? "Scheduled" : x.status || "")}</span></div>`).join("");
+  const at = (liveData[sport] || {}).fetched_at; $("#scoreTime").textContent = at ? `Updated ${pt(at, false)}` : "";
+}
+async function loadScores() {
+  clearTimeout(liveTimer); const want = sport;
+  try { const r = await fetch(`/api/live?sport=${want}`, {cache:"no-store"}); const d = await r.json(); if (d.ok) { liveData[want] = d; if (sport === want) drawSlate(); } } catch (_) {}
+  liveTimer = setTimeout(loadScores, 20000);
+}
+if (["in", "pre", "post"].includes(qs.get("state"))) $("#stateFilter").value = qs.get("state");
+["marketFilter","stateFilter","bestFilter","sortGames"].forEach(id => $("#"+id).addEventListener("change", drawSlate));
 
 function nflGame(g, d) {
 
@@ -223,7 +255,7 @@ function nflGame(g, d) {
 
   <button class="grow" aria-expanded="${openGames.has(g.game_id)}">
 
-    <div class="teams">${teamLogo("nfl", g.away)}${teamLogo("nfl", g.home)}<div class="names"><b>${esc(g.away)} @ ${esc(g.home)}</b><span>${pt(g.kickoff_at_utc)}</span>${tags ? `<span class="tags">${tags}</span>` : ""}</div></div>
+    <div class="teams">${teamLogo("nfl", g.away)}${teamLogo("nfl", g.home)}<div class="names"><b>${esc(g.away)} @ ${esc(g.home)}</b>${scoreCard(g)}<span>${pt(g.kickoff_at_utc)}</span>${tags ? `<span class="tags">${tags}</span>` : ""}</div></div>
 
     <div class="cell" data-f="mspread"><span class="k">Spread · ${esc(g.home)}</span>${hs ? `<span class="v" data-v="${hs.line}|${hs.price_american}">${sline(hs.line)} ${am(hs.price_american)}</span><span class="sm">${esc((hs.book || {}).name || hs.sportsbook)} · ${hs.book_count} books</span>` : "no line"}</div>
 
@@ -243,7 +275,7 @@ function nflGame(g, d) {
 
   </button>
 
-  ${slatePicks(g.picks)}<div class="gdetail">${openGames.has(g.game_id) ? nflDetail(g, d) : ""}</div></div>`;
+  ${slatePicks(g.picks, g.game_id)}<div class="gdetail">${openGames.has(g.game_id) ? nflDetail(g, d) : ""}</div></div>`;
 
 }
 
@@ -385,7 +417,7 @@ function renderNFL(d) {
 
   $("#slateTitle").innerHTML = `The Slate · Week ${d.report.week} <small>${d.games.length} games · ${pt(d.report.generated_at_utc)} report</small>`;
 
-  $("#slate").innerHTML = d.games.map((g) => nflGame(g, d)).join("");
+  drawSlate();
 
   $("#method").textContent = recordLine(d.season_record);
 
@@ -409,7 +441,7 @@ function nbaGame(g, d) {
 
   if (g.priced === false) return `<div class="game skipped" data-game="${esc(g.event_id)}"><div class="grow static">
 
-    <div class="teams">${teamLogo("nba", g.away.logo)}${teamLogo("nba", g.home.logo)}<div class="names"><b>${esc(g.away.abbr)} @ ${esc(g.home.abbr)}</b><span>${pt(g.commence_time)}</span></div></div>
+    <div class="teams">${teamLogo("nba", g.away.logo)}${teamLogo("nba", g.home.logo)}<div class="names"><b>${esc(g.away.abbr)} @ ${esc(g.home.abbr)}</b>${scoreCard(g)}<span>${pt(g.commence_time)}</span></div></div>
 
     <div class="cell" data-f="skip"><span class="k">Engine</span><span class="v">${g.completed ? "Final" : "Not priced"}</span><span class="sm">${esc(String(g.skip_reason || "").replace(/_/g, " "))}</span></div></div></div>`;
 
@@ -423,7 +455,7 @@ function nbaGame(g, d) {
 
   <button class="grow" aria-expanded="${openGames.has(g.event_id)}">
 
-    <div class="teams">${teamLogo("nba", g.away.logo)}${teamLogo("nba", g.home.logo)}<div class="names"><b>${esc(g.away.abbr)} @ ${esc(g.home.abbr)}</b><span>${pt(g.commence_time)} · ${g.books} books</span>${tags ? `<span class="tags">${tags}</span>` : ""}</div></div>
+    <div class="teams">${teamLogo("nba", g.away.logo)}${teamLogo("nba", g.home.logo)}<div class="names"><b>${esc(g.away.abbr)} @ ${esc(g.home.abbr)}</b>${scoreCard(g)}<span>${pt(g.commence_time)} · ${g.books} books</span>${tags ? `<span class="tags">${tags}</span>` : ""}</div></div>
 
     <div class="cell" data-f="mspread"><span class="k">Spread · ${esc(g.home.abbr)}</span><span class="v" data-v="${sp.line}|${sp.odds ? sp.odds.home : ""}">${sline(sp.line)} ${am(sp.odds && sp.odds.home)}</span><span class="sm">${sp.best_a ? "best " + am(sp.best_a.odds) + " " + esc(sp.best_a.book) : esc(sp.market_source || "")}</span></div>
 
@@ -441,7 +473,7 @@ function nbaGame(g, d) {
 
   </button>
 
-  ${slatePicks(g.picks)}<div class="gdetail">${openGames.has(g.event_id) ? nbaDetail(g, d) : ""}</div></div>`;
+  ${slatePicks(g.picks, g.event_id)}<div class="gdetail">${openGames.has(g.event_id) ? nbaDetail(g, d) : ""}</div></div>`;
 
 }
 
@@ -503,7 +535,7 @@ function renderNBA(d) {
 
   $("#slateTitle").innerHTML = `The Slate · ${esc(String(d.dates))} <small>${d.games.length} games · engine run ${pt(d.as_of)}</small>`;
 
-  $("#slate").innerHTML = d.games.map((g) => nbaGame(g, d)).join("");
+  drawSlate();
 
   $("#method").textContent = recordLine(d.season_record);
 
@@ -571,7 +603,7 @@ document.addEventListener("click", (e) => {
 
 });
 
-document.querySelectorAll(".toggle button").forEach((b) => b.addEventListener("click", () => { if (b.dataset.sport === sport) return; sport = b.dataset.sport; location.hash = sport; openGames.clear(); paintToggle(); load(true); }));
+document.querySelectorAll(".toggle button").forEach((b) => b.addEventListener("click", () => { if (b.dataset.sport === sport) return; sport = b.dataset.sport; location.hash = sport; openGames.clear(); paintToggle(); load(true); loadScores(); }));
 
 function paintToggle() { document.querySelectorAll(".toggle button").forEach((b) => b.classList.toggle("on", b.dataset.sport === sport)); $(".toggle").classList.toggle("nba", sport === "nba"); }
 
@@ -625,7 +657,7 @@ async function load(showSkeleton) {
 
 fetch("/logos/manifest.json", { cache: "no-cache" }).then((r) => r.ok ? r.json() : null).then((m) => { if (m) logos = m; })
 
-  .catch(() => {}).finally(() => { paintToggle(); load(true); });
+  .catch(() => {}).finally(() => { paintToggle(); load(true); loadScores(); });
 
 })();
 

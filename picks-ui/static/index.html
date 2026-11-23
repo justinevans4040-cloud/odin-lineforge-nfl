@@ -23,6 +23,7 @@
 </header>
 
 <main id="main">
+  <section class="scoreboard" aria-label="Scoreboard"><div class="score-head">SCOREBOARD <span id="scoreTime"></span></div><div id="scoreStrip" class="score-strip"></div></section>
   <section class="hero" id="hero">
     <div class="hero-head">
       <h1 id="heroTitle">The Bets</h1>
@@ -37,6 +38,7 @@
 
   <section class="slate-sec">
     <h2 class="sec" id="slateTitle">The Slate</h2>
+    <div class="slate-controls"><label>Market <select id="marketFilter"><option value="all">All markets</option><option value="spread">Spread</option><option value="moneyline">Moneyline</option><option value="total">Total</option></select></label><label>Games <select id="stateFilter"><option value="all">All games</option><option value="in">Live only</option><option value="pre">Upcoming</option><option value="post">Final</option></select></label><label><input id="bestFilter" type="checkbox"> Best bets</label><label>Sort <select id="sortGames"><option value="slate">Slate order</option><option value="live">Live first</option></select></label></div>
     <div id="slate" class="slate"></div>
   </section>
 
